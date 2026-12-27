@@ -166,36 +166,44 @@ python tools/benchmark_latency.py --model path/to/model.tflite `
   --family YOLO26 --layout CHANNELS --output .deps/latency-result --device-only
 ```
 
-## 📷 相机共享输入
+## 📷 相机共享输入与 v0.8.0 真机全链路测速（2026-12-27）
 
-相机复用 [Little-Star888/yolo-tflite-android](https://github.com/Little-Star888/yolo-tflite-android) 的 AHardwareBuffer＋SSBO 方案：GPU 完成方向变换、letterbox、RGB/INT8 打包，直接提供共享模型输入，省去生产相机路径的 `glReadPixels` 和 CPU 逐像素输入上传。仍使用 MediaTek Neuron NPU，输出读回及 YOLO 解码/NMS 由 CPU 完成。
+测试设备：**vivo V2548A（天玑 9500 / MT6993 / Mali-G1-Ultra MC12 / Android 17）**，12 个 `320×320` 模型，10 次预热 + 60 次三路交替实测（含 GPU 预处理、Neuron NPU 同步推理与解码/NMS；12/12 全部通过 `input_exact_match`、`NPU_output_exact_match`、`native_decode_exact_match`、`double_buffer_slots_exact_match`）：
 
-同机 12 个 320×320 模型、每种路径各 60 次的前台纹理对照：输入阶段平均耗时由 **3.83–6.55 ms 降至 0.94–1.52 ms**；逐模型输入耗时降低 **64%–82%**，纹理到检测结果耗时降低 **36%–52%**。每个模型的输入及 NPU 输出均通过一致性检查。范围来自不同模型，不应交叉计算提速比例。
+| 模型（320×320） | 精度 | Legacy 均值 (ms) | Shared Java 均值 (ms) | **Shared NEON 均值 (ms)** | Shared NEON P50 / P95 (ms) | 理论吞吐 (FPS) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| YOLOv8n | INT8 | 3.93 | 4.63 | **3.50** | 3.50 / 4.43 | ~286 |
+| YOLO26n | INT8 | 4.18 | 4.60 | **3.59** | 3.52 / 4.50 | ~279 |
+| YOLOv5n | INT8 | 4.33 | 4.70 | **4.18** | 4.44 / 5.35 | ~239 |
+| YOLO26s | INT8 | 5.15 | 5.45 | **4.20** | 4.27 / 4.68 | ~238 |
+| YOLOv5s | INT8 | 4.44 | 4.91 | **4.54** | 4.54 / 5.90 | ~220 |
+| YOLOv8s | INT8 | 5.20 | 5.85 | **4.60** | 4.55 / 5.87 | ~217 |
+| YOLO26n | FP16 | 5.43 | 6.16 | **5.17** | 5.31 / 6.46 | ~193 |
+| YOLOv8n | FP16 | 6.05 | 6.62 | **5.63** | 5.73 / 7.49 | ~178 |
+| YOLOv5n | FP16 | 6.35 | 7.56 | **7.27** | 7.14 / 10.25 | ~138 |
+| YOLOv5s | FP16 | 7.89 | 8.96 | **7.89** | 8.19 / 10.51 | ~127 |
+| YOLOv8s | FP16 | 8.43 | 9.48 | **7.98** | 8.03 / 10.44 | ~125 |
+| YOLO26s | FP16 | 8.47 | 9.62 | **8.21** | 8.02 / 10.24 | ~122 |
 
-测试不包含 Camera2 采集、OES 渲染和显示，不等同于相机完整端到端延迟或 120 FPS 达成率。完整逐模型数据、同步与生命周期说明见 [CAMERA.md](CAMERA.md)。
+> 注：以上为 2-Pass FBO + 128-bit `uvec4` Compute Shader + ARM64 NEON 原生解码实测；单 Pass 融合 `samplerExternalOES` Compute Shader 已合入 `CameraInput.cpp` 与 `CameraGlView` / `ScreenDetectionService`。完整数据与同步说明见 [CAMERA.md](CAMERA.md) 与 [benchmarks/2026-12-27-v0.8.0-camera-shared-input.json](benchmarks/2026-12-27-v0.8.0-camera-shared-input.json)。
 
-## 🎯 与 ONNX Runtime 的精度对照
+## 🎯 与 ONNX Runtime 的精度对照（v0.8.0 真机更新，2026-12-27）
 
-测试日期：2026-10-30。使用 v0.6.6 发布包的 12 个 **320×320** 模型，在 vivo V2548A / MT6993 / Android 17 上执行 Neuron NPU 推理，与对应原始 ONNX 的 ONNX Runtime CPU 结果比较。数据为 COCO128 中未参与 INT8 校准的 **32 张图片、216 个标注框**，12 个模型共完成 **384 次真机图片推理**。
+测试设备：**vivo V2548A / MT6993 / Android 17**，后端：LiteRT 2.3.0 MediaTek Neuron NPU。数据为 COCO128 中与 96 张 INT8 校准集严格不重叠的 **32 张独立评估图、216 个标注框**（统一 OpenCV letterbox 预处理与类别内 NMS IoU 0.45，P/R 为 `conf=0.25 / IoU=0.50` micro 统计，**零 NPU 偏差告警**）：
 
-下表指标为 **mAP50–95（%）**；最后一列为 Neuron INT8 相对 ONNX Runtime 的百分点变化。
+| 模型（320×320） | 原始 ONNX mAP50–95 | Neuron FP16 mAP50–95 | v0.6.6 INT8 mAP50–95 | **v0.8.0 INT8 mAP50–95** | **v0.8.0 INT8 AP50** | **v0.8.0 P / R @0.25** | **vs v0.6.6 mAP 变化** |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| YOLOv5n | 37.39% | 38.04% | 30.76% | 30.76% *(沿用)* | — | — | — |
+| YOLOv5s | 49.83% | 49.60% | 44.20% | **43.91%** | 65.86% | 79.43% / 51.85% | -0.29 pp |
+| YOLOv8n | 48.53% | 48.48% | 42.36% | **46.13%** | 65.72% | 81.48% / 40.74% | **+3.77 pp** |
+| YOLOv8s | 55.25% | 54.81% | 48.17% | **50.86%** | 70.16% | 77.21% / **48.61%** | **+2.69 pp** |
+| YOLO26n | 49.36% | 49.47% | 43.44% | **44.89%** | 65.34% | 94.62% / 40.74% | **+1.45 pp** |
+| YOLO26s | 57.62% | 57.64% | 46.26% | **46.25%** | 66.96% | 81.03% / 43.52% | -0.01 pp |
 
-| 模型 | 原始 ONNX Runtime | Neuron FP16 | Neuron INT8 | INT8 相对基线（百分点） |
-| --- | ---: | ---: | ---: | ---: |
-| YOLOv5n | 37.39 | 38.04 | 30.76 | -6.63 |
-| YOLOv5s | 49.83 | 49.60 | 44.20 | -5.62 |
-| YOLOv8n | 48.53 | 48.48 | 42.36 | -6.18 |
-| YOLOv8s | 55.25 | 54.81 | 48.17 | -7.07 |
-| YOLO26n | 49.36 | 49.47 | 43.44 | -5.91 |
-| YOLO26s | 57.62 | 57.64 | 46.26 | -11.37 |
+- **YOLOv8s INT8 置信度异常已彻底修复**：在 `conf=0.25 / IoU=0.50` 下，真机 Neuron NPU micro Recall 从 v0.6.6 的 `28.24%`（TP 61）提升至 **`48.61%`（TP 105，+20.37 pp）**，与主机 TFLite CPU 仅差 `-0.16 pp` mAP。
+- **32 张图的小样本结果不是完整 COCO val2017 成绩**；COCO128 来自训练子集，可能与源权重训练数据重叠。v5 原始 ONNX 基线为 FLOAT16，v8/26 为 FLOAT32；Neuron FP16 指 FP16 权重、FLOAT32 I/O。
 
-FP16 在这批图片上与 ONNX Runtime 基线接近，差值约为 −0.43～+0.65 个百分点；正向小差值不代表真实精度提升。INT8 下降约 5.62～11.37 个百分点，主机 TFLite 中间对照表明，大部分损失在转换/量化阶段已经出现。
-
-**YOLOv8s INT8 另有置信度异常**：固定置信度阈值 0.25、匹配 IoU 0.50 时，micro Recall 从 ONNX Runtime 的 **51.85% 降至 28.24%**。同一批 32 张图的 NPU 重复输出逐字节一致，问题可复现；不能仅凭总体 AP 判断部署效果。
-
-所有后端使用相同的 OpenCV letterbox 基础输入和统一后处理：类别内 NMS IoU 0.45，AP 计算的置信度下限为 0.001。该测试隔离比较模型与后端，未包含 Android Bitmap/摄像头预处理和 Java 解码器的逐项一致性验证。**32 张图的小样本结果不是完整 COCO val2017 成绩**；COCO128 来自训练子集，可能与源权重训练数据重叠。v5 原始 ONNX 基线为 FLOAT16，v8/26 为 FLOAT32；Neuron FP16 指 FP16 权重、FLOAT32 I/O。
-
-[完整精度报告：主机中间对照、AP50、Precision/Recall 与限制](ACCURACY_BENCHMARK.md) · [原始指标、模型/图片哈希及数值误差](benchmarks/2026-10-30-accuracy-320.json)
+[完整精度报告：主机中间对照、AP50、Precision/Recall 与限制](ACCURACY_BENCHMARK.md) · [v0.8.0 真机精度原始 JSON](benchmarks/2026-12-27-v0.8.0-accuracy-320.json) · [v0.6.6 历史基线 JSON](benchmarks/2026-10-30-accuracy-320.json)
 
 ## ⚠️ 平台边界
 
