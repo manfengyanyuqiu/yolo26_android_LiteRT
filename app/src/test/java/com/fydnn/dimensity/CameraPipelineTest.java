@@ -18,6 +18,15 @@ public class CameraPipelineTest {
     @Test(expected=IllegalStateException.class) public void variable120AndFixed240AreNotPretendedToBeFixed120() {
         CameraModeSelector.select(List.of(mode("0",1280,720,true,30,120,0),mode("0",1280,720,true,240,240,0)));
     }
+    @Test public void preferredHighSpeedSelectsSmallest240AndFallsBackTo120() {
+        var selected240=CameraModeSelector.selectPreferredHighSpeed(List.of(
+                mode("0",1920,1080,true,240,240,0),mode("0",1280,720,true,240,240,0),
+                mode("0",1280,720,true,120,120,0)));
+        assertEquals(240,selected240.maxFps()); assertEquals(1280,selected240.width());
+        var fallback120=CameraModeSelector.selectPreferredHighSpeed(List.of(
+                mode("0",1280,720,true,30,240,0),mode("0",1280,720,true,120,120,0)));
+        assertEquals(120,fallback120.maxFps()); assertEquals(1280,fallback120.width());
+    }
     @Test public void regular120RequiresCompatibleFrameDuration() {
         var selected=CameraModeSelector.select(List.of(mode("0",640,480,false,120,120,16_666_667),
                 mode("0",1280,720,false,120,120,8_333_333)));

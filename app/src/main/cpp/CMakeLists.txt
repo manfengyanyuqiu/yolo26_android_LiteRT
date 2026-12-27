@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(camera_input LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(LITERT_BUILD_CONFIG_DISABLE_GPU 0)
+set(LITERT_BUILD_CONFIG_DISABLE_NPU 0)
+configure_file(third_party/litert/litert/build_common/build_config.h.in
+    generated/litert/build_common/build_config.h)
+add_library(LiteRt SHARED IMPORTED)
+set_target_properties(LiteRt PROPERTIES IMPORTED_LOCATION "${LITERT_AAR_DIR}/jni/${ANDROID_ABI}/libLiteRt.so")
+add_library(camera_input SHARED CameraInput.cpp)
+target_include_directories(camera_input PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" third_party/litert)
+target_compile_options(camera_input PRIVATE -O3 -fvisibility=hidden -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off)
+target_link_libraries(camera_input PRIVATE LiteRt android EGL GLESv3 log)

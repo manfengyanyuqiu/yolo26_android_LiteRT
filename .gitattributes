@@ -2,3 +2,4 @@
 *.java linguist-language=Java
 *.py linguist-language=Python
 *.kts linguist-language=Kotlin
+app/src/main/cpp/third_party/** linguist-vendored=true

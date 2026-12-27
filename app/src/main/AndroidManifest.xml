@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
-    <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+    <uses-feature android:glEsVersion="0x00030001" android:required="true" />
     <application android:label="天玑 NPU 推理" android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false" android:supportsRtl="true">
         <uses-native-library android:name="libneuronusdk_adapter.10.mtk.so" android:required="false" />
@@ -11,6 +15,8 @@
         <uses-native-library android:name="libneuron_sys_util.mtk.so" android:required="false" />
         <activity android:name=".CameraDetectionActivity" android:exported="false"
             android:screenOrientation="portrait" />
+        <service android:name=".ScreenDetectionService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

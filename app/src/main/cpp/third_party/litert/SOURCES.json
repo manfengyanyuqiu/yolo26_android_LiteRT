@@ -1,0 +1,112 @@
+[
+  {
+    "file": "litert/c/litert_event.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_event.h",
+    "sha256": "c15850184b3908ba1d9b5a53b8ef99004071208bc17d915296d5cf963247a696"
+  },
+  {
+    "file": "litert/c/litert_opencl_types.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_opencl_types.h",
+    "sha256": "2cb880623b4d4eb86d242d4b246a14dd42b5fbebf297ceb9bb4012fed6a208b4"
+  },
+  {
+    "file": "litert/c/litert_gl_types.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_gl_types.h",
+    "sha256": "e0ecbd8d410bc8790419c2f01794a8de0b06721fd55d003cd96e8e101764fc49"
+  },
+  {
+    "file": "litert/c/litert_event_type.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_event_type.h",
+    "sha256": "7a6756dc2995d103fc632e06cb15648b24daed99297b7de37b00792d8ebced50"
+  },
+  {
+    "file": "litert/c/litert_common.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_common.h",
+    "sha256": "42717402ae835f2276bf85eb5666709fb0b3bcdc09b49dbdeecb0191c94a369f"
+  },
+  {
+    "file": "litert/build_common/build_config.h.in",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/build_common/build_config.h.in",
+    "sha256": "50201bd0f8b5b504322f2fd65c9535c685f633b77d6526e400adaaa245ac46cc"
+  },
+  {
+    "file": "litert/c/litert_tensor_buffer_requirements.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_tensor_buffer_requirements.h",
+    "sha256": "f71921b6bd7959ad4c24808296f53a56c8c1c3677a8cbaf48d5d611e02490387"
+  },
+  {
+    "file": "litert/c/litert_tensor_buffer_types.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_tensor_buffer_types.h",
+    "sha256": "5fa19ae0438f270b3c09281358b9cdfad04c47782cc97582e0af582ec7888450"
+  },
+  {
+    "file": "litert/c/litert_tensor_buffer.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_tensor_buffer.h",
+    "sha256": "2e45153e2d8510e2570f7965b2c46403445786b535c542f077ac9afda78b1274"
+  },
+  {
+    "file": "litert/c/litert_webgpu_types.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_webgpu_types.h",
+    "sha256": "944030a82f2737b1436893fc5ececfef06ea8cc61580d0c93caa787a5763c011"
+  },
+  {
+    "file": "litert/c/litert_model_types.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_model_types.h",
+    "sha256": "01cf6ea792a7f6f55690fe7acfd8d41f5a707c8ea7cb7418f71e44c84d45757a"
+  },
+  {
+    "file": "litert/c/litert_layout.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_layout.h",
+    "sha256": "c16011a88f7487fa6d3e386905317cf9491d1666d5c7a7ed33e07a9f8b4cf514"
+  },
+  {
+    "file": "litert/c/litert_custom_tensor_buffer.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_custom_tensor_buffer.h",
+    "sha256": "70464c92ef72b20f67ad5898148cd9bb31ae995a411e5e233fc90aab4fbd2783"
+  },
+  {
+    "file": "litert/c/litert_options.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_options.h",
+    "sha256": "d7ff502b26c7f54574b351a5afbc247e639843bcb4270d0615d38abbde503d9a"
+  },
+  {
+    "file": "litert/c/litert_custom_op_kernel.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_custom_op_kernel.h",
+    "sha256": "57f5081cb96d40ce0d63a9b31e96e5816c6847a4d11a85abfa2cbdd4759f52f7"
+  },
+  {
+    "file": "litert/c/litert_environment.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_environment.h",
+    "sha256": "a83820ef9e68bd175db75a7ef155ce67f5bab2e7ad04e6b046affe9ee3366b3d"
+  },
+  {
+    "file": "litert/c/litert_environment_options.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_environment_options.h",
+    "sha256": "4e2acf5b5c78cae99fb0db40312556d348c32fd1c67f033f86e8a67968ccc995"
+  },
+  {
+    "file": "litert/c/litert_any.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_any.h",
+    "sha256": "e10779327820f395eaad8ab6984f9f763943c07b0f17a18f3dbadd3d431f91dd"
+  },
+  {
+    "file": "litert/c/litert_model.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_model.h",
+    "sha256": "c409c985fc79b9f967890e475e28ab77c1fe7776874197a598438a7b2d916d8b"
+  },
+  {
+    "file": "litert/c/litert_op_code.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_op_code.h",
+    "sha256": "9937e456e6212efe1164c9c4ca8b1abb645d0dd9220cfefe0b4eca13cb18c49e"
+  },
+  {
+    "file": "litert/c/litert_compiled_model.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/litert_compiled_model.h",
+    "sha256": "e613c98b5299b0c3c130c883963d29f98a6f0b2dccc66c73b8a10bdccdcac13b"
+  },
+  {
+    "file": "litert/c/internal/litert_scheduling_info.h",
+    "source": "https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.3.0/litert/c/internal/litert_scheduling_info.h",
+    "sha256": "b9076085c64234d90f693cd9017329652bcff605858f084771d4ddd0af37e9ca"
+  }
+]

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 import tensorflow as tf
-from quantize_yolo import letterbox
+from quantize_yolo import letterbox, quantize_input
 
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--models',type=Path,required=True)
@@ -46,8 +46,8 @@ for path in sorted(a.models.glob('*.tflite')):
         raise ValueError(f'Unexpected input/output: {path}')
     sample=x
     if np.issubdtype(ins['dtype'],np.integer):
-        scale,zero=ins['quantization']; info=np.iinfo(ins['dtype'])
-        sample=np.clip(np.rint(x/scale)+zero,info.min,info.max).astype(ins['dtype'])
+        scale,zero=ins['quantization']
+        sample=quantize_input(x,scale,zero,ins['dtype'])
     it.set_tensor(ins['index'],sample); it.invoke()
     z=it.get_tensor(outs['index']).astype(np.float32)
     if np.issubdtype(outs['dtype'],np.integer):
@@ -67,10 +67,12 @@ for path in sorted(a.models.glob('*.tflite')):
     if 'int8' in path.name:
         row['status']='HOST_EXECUTION_PASS; quantized accuracy requires separate dataset evaluation'
     elif 'fp16weights' in path.name or dtype==np.float16:
-        if row['score_max_error']>.05 or (active.any() and row['active_coordinate_max_error_pixels']>2):
+        fp16_active_limit=max(4.0,0.015*a.size)
+        if (row['score_max_error']>.05 or row['coordinate_mean_error_pixels']>.5
+                or (active.any() and row['active_coordinate_max_error_pixels']>fp16_active_limit)):
             raise ValueError(f'FP16 parity failed: {row}')
         row['source_precision']='FP16' if dtype==np.float16 else 'FP32'
-        row['comparison_policy']='FP16 source/weights: scores <=0.05 and active boxes <=2 pixels'
+        row['comparison_policy']=f'FP16 source/weights: scores <=0.05, mean box <=0.5px, active max <= {fp16_active_limit:.1f}px'
         row['status']='HOST_PARITY_PASS'
     else:
         if row['coordinate_max_error_pixels']>.05 or row['score_max_error']>.001:

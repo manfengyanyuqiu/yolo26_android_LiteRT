@@ -12,19 +12,35 @@ import java.lang.reflect.Method;
 final class PreparedNpuCall implements AutoCloseable {
     record Bindings(Method handle, Method run) {}
 
+    private static volatile Bindings cachedBindings;
+    private static volatile MethodHandle cachedRunHandle;
+
     static Bindings bindings() throws ReflectiveOperationException {
-        Method handle = JniHandle.class.getDeclaredMethod(
-                "getHandle$third_party_odml_litert_litert_kotlin_litert_api_for_maven");
-        Method run = CompiledModel.class.getDeclaredMethod("nativeRun",
-                long.class, int.class, long[].class, long[].class);
-        run.setAccessible(true);
-        return new Bindings(handle, run);
+        Bindings cached = cachedBindings;
+        if (cached != null) return cached;
+        synchronized (PreparedNpuCall.class) {
+            cached = cachedBindings;
+            if (cached != null) return cached;
+            Method handle = JniHandle.class.getDeclaredMethod(
+                    "getHandle$third_party_odml_litert_litert_kotlin_litert_api_for_maven");
+            Method run = CompiledModel.class.getDeclaredMethod("nativeRun",
+                    long.class, int.class, long[].class, long[].class);
+            run.setAccessible(true);
+            cached = new Bindings(handle, run);
+            cachedBindings = cached;
+            return cached;
+        }
     }
 
     static PreparedNpuCall create(CompiledModel model, TensorBuffer input, TensorBuffer output) {
         try {
             Bindings api = bindings();
-            return new PreparedNpuCall(MethodHandles.lookup().unreflect(api.run()),
+            MethodHandle runHandle = cachedRunHandle;
+            if (runHandle == null) {
+                runHandle = MethodHandles.lookup().unreflect(api.run());
+                cachedRunHandle = runHandle;
+            }
+            return new PreparedNpuCall(runHandle,
                     (long) api.handle().invoke(model), (long) api.handle().invoke(input),
                     (long) api.handle().invoke(output), new Object[]{model, input, output});
         } catch (ReflectiveOperationException e) {

@@ -11,7 +11,7 @@ import onnxruntime as ort
 import tensorflow as tf
 from pycocotools.coco import COCO
 from pycocotools.cocoeval import COCOeval
-from quantize_yolo import dataset_split, letterbox
+from quantize_yolo import dataset_split, letterbox, quantize_input
 
 
 def prediction_rows(output, channels):
@@ -46,6 +46,45 @@ def decoded_boxes(output, geometry, size, normalized, family='v5'):
     indices = tf.image.non_max_suppression(boxes_for_nms,scores,300,iou_threshold=.45).numpy()
     return [(int(classes[i]), float(scores[i]), [float(xyxy[i,0]),float(xyxy[i,1]),
              float(xyxy[i,2]-xyxy[i,0]),float(xyxy[i,3]-xyxy[i,1])]) for i in indices]
+
+
+def micro_precision_recall(annotations, detections, image_count, conf_threshold=0.25, iou_threshold=0.50):
+    """Compute dataset-wide micro Precision/Recall at fixed confidence and IoU."""
+    gt_by_image = {}
+    for ann in annotations:
+        gt_by_image.setdefault(ann['image_id'], []).append((ann['category_id'], ann['bbox']))
+    det_by_image = {}
+    for det in detections:
+        if det['score'] >= conf_threshold:
+            det_by_image.setdefault(det['image_id'], []).append(det)
+    tp = fp = fn = 0
+    for image_id in range(image_count):
+        gts = gt_by_image.get(image_id, [])
+        preds = sorted(det_by_image.get(image_id, []), key=lambda item: -item['score'])
+        matched = [False] * len(gts)
+        for pred in preds:
+            bx, by, bw, bh = pred['bbox']
+            best_iou, best_idx = 0.0, -1
+            for idx, (gt_cls, gt_box) in enumerate(gts):
+                if matched[idx] or gt_cls != pred['category_id']:
+                    continue
+                gx, gy, gw, gh = gt_box
+                ix1, iy1 = max(bx, gx), max(by, gy)
+                ix2, iy2 = min(bx + bw, gx + gw), min(by + bh, gy + gh)
+                inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+                union = bw * bh + gw * gh - inter
+                iou = inter / union if union > 0.0 else 0.0
+                if iou > best_iou:
+                    best_iou, best_idx = iou, idx
+            if best_iou >= iou_threshold and best_idx >= 0:
+                matched[best_idx] = True
+                tp += 1
+            else:
+                fp += 1
+        fn += sum(1 for flag in matched if not flag)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    return precision, recall, tp, fp, fn
 
 
 def main():
@@ -91,8 +130,7 @@ def main():
                 inp = x
                 if ins['dtype'] in (np.int8, np.uint8):
                     scale,zero = ins['quantization']
-                    limits = np.iinfo(ins['dtype'])
-                    inp = np.clip(np.floor(x/scale+zero+.5),limits.min,limits.max).astype(ins['dtype'])
+                    inp = quantize_input(x,scale,zero,ins['dtype'])
                 interpreter.set_tensor(ins['index'],inp)
                 interpreter.invoke()
                 y = interpreter.get_tensor(outs['index']).astype(np.float32)
@@ -110,9 +148,12 @@ def main():
         evaluator = COCOeval(truth,truth.loadRes(detections),'bbox')
         evaluator.params.imgIds = list(range(len(samples)))
         evaluator.evaluate(); evaluator.accumulate(); evaluator.summarize()
+        prec, rec, tp, fp, fn = micro_precision_recall(annotations, detections, len(samples))
         report = {'file':file.name,'sha256':hashlib.sha256(file.read_bytes()).hexdigest(),
             'bytes':file.stat().st_size,'mAP50_95':float(evaluator.stats[0]),'AP50':float(evaluator.stats[1]),
             'AP75':float(evaluator.stats[2]),'detections':len(detections),
+            'precision_conf025_iou050_micro':float(prec),'recall_conf025_iou050_micro':float(rec),
+            'tp_conf025':int(tp),'fp_conf025':int(fp),'fn_conf025':int(fn),
             'max_coordinate_error_pixels':coord_error,'mean_coordinate_error_pixels':float(np.mean(mean_coord)) if mean_coord else 0.,
             'max_probability_error_including_objectness':prob_error}
         reports.append(report)

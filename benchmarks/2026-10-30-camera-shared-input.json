@@ -1,0 +1,129 @@
+{
+  "method": "10 warmup pairs, alternating order, synchronized output and Java decode/NMS",
+  "scope": "prepared RGBA texture to decoded detections; excludes Camera2/OES render/display",
+  "runs": 60,
+  "image_sha256": "9bb45795336c1d05189fe51a77e04270cd1da8929d62060926798f3dd2d25204",
+  "device": "V2548A",
+  "models": [
+    {
+      "model": "yolo26n_320_4d_norm_channels_fp16weights_float32io.tflite",
+      "sha256": "fb222c4963e93dbf97c3cf3aed4bc2696c781fb061d62510b30dee24258e6b0b",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=2\nruns=60; legacy_input_avg_ms=4.2076; shared_input_avg_ms=1.5182\nlegacy_pipeline_avg_ms=7.5905; shared_pipeline_avg_ms=4.7216\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 4.2076,
+      "shared_input_avg_ms": 1.5182,
+      "legacy_pipeline_avg_ms": 7.5905,
+      "shared_pipeline_avg_ms": 4.7216
+    },
+    {
+      "model": "yolo26n_320_4d_norm_channels_headsigmoid_int8.tflite",
+      "sha256": "61a3e5987aee38ad166d23db841e28a4cef8a2b67f124ac48cb1bf7212adf1ec",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=2\nruns=60; legacy_input_avg_ms=3.9206; shared_input_avg_ms=1.2348\nlegacy_pipeline_avg_ms=7.7051; shared_pipeline_avg_ms=4.9520\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 3.9206,
+      "shared_input_avg_ms": 1.2348,
+      "legacy_pipeline_avg_ms": 7.7051,
+      "shared_pipeline_avg_ms": 4.952
+    },
+    {
+      "model": "yolo26s_320_4d_norm_channels_fp16weights_float32io.tflite",
+      "sha256": "c3d877e26ad8ab9eb32af9b56374b83d8608210474b938d1c9d11d1f0f425436",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=2\nruns=60; legacy_input_avg_ms=5.1753; shared_input_avg_ms=1.1533\nlegacy_pipeline_avg_ms=10.6912; shared_pipeline_avg_ms=6.0063\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 5.1753,
+      "shared_input_avg_ms": 1.1533,
+      "legacy_pipeline_avg_ms": 10.6912,
+      "shared_pipeline_avg_ms": 6.0063
+    },
+    {
+      "model": "yolo26s_320_4d_norm_channels_headsigmoid_int8.tflite",
+      "sha256": "f72654a645844806e80749f5622add31d05503803ce728e336f498b21b8ad535",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=2\nruns=60; legacy_input_avg_ms=4.4385; shared_input_avg_ms=0.9416\nlegacy_pipeline_avg_ms=8.6429; shared_pipeline_avg_ms=5.3437\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 4.4385,
+      "shared_input_avg_ms": 0.9416,
+      "legacy_pipeline_avg_ms": 8.6429,
+      "shared_pipeline_avg_ms": 5.3437
+    },
+    {
+      "model": "yolov5n_320_4d_norm_rows_fp16weights_float32io.tflite",
+      "sha256": "3984dae87c68be60118fd537079ec47ed48aba92d43720f1c3daec8a06f524d9",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=1\nruns=60; legacy_input_avg_ms=3.8319; shared_input_avg_ms=1.1342\nlegacy_pipeline_avg_ms=8.4227; shared_pipeline_avg_ms=5.1059\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 3.8319,
+      "shared_input_avg_ms": 1.1342,
+      "legacy_pipeline_avg_ms": 8.4227,
+      "shared_pipeline_avg_ms": 5.1059
+    },
+    {
+      "model": "yolov5n_320_4d_norm_rows_int8.tflite",
+      "sha256": "7ea823c91cb11b1eea6a82b412cc69d43a79849274e7c88725432a799912dbdb",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=1\nruns=60; legacy_input_avg_ms=4.6520; shared_input_avg_ms=1.4095\nlegacy_pipeline_avg_ms=7.0476; shared_pipeline_avg_ms=3.4391\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 4.652,
+      "shared_input_avg_ms": 1.4095,
+      "legacy_pipeline_avg_ms": 7.0476,
+      "shared_pipeline_avg_ms": 3.4391
+    },
+    {
+      "model": "yolov5s_320_4d_norm_rows_fp16weights_float32io.tflite",
+      "sha256": "c99d712e1d29df5208a4a73d2389e844530e342623170ce3aca0f848173e44e6",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=2\nruns=60; legacy_input_avg_ms=4.3924; shared_input_avg_ms=1.4681\nlegacy_pipeline_avg_ms=10.9460; shared_pipeline_avg_ms=6.9425\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 4.3924,
+      "shared_input_avg_ms": 1.4681,
+      "legacy_pipeline_avg_ms": 10.946,
+      "shared_pipeline_avg_ms": 6.9425
+    },
+    {
+      "model": "yolov5s_320_4d_norm_rows_int8.tflite",
+      "sha256": "7ce3d1cd11076d3ef5ad0c5c17bb0c8da1f617e4ccace57326f47255ea1bd6a8",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=2\nruns=60; legacy_input_avg_ms=5.8272; shared_input_avg_ms=1.5225\nlegacy_pipeline_avg_ms=9.0433; shared_pipeline_avg_ms=4.4731\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 5.8272,
+      "shared_input_avg_ms": 1.5225,
+      "legacy_pipeline_avg_ms": 9.0433,
+      "shared_pipeline_avg_ms": 4.4731
+    },
+    {
+      "model": "yolov8n_320_4d_norm_channels_fp16weights_float32io.tflite",
+      "sha256": "5b809bd184c59bca3c576108502dbce701c85865c7a7b28151f71b5518845838",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=2\nruns=60; legacy_input_avg_ms=5.6777; shared_input_avg_ms=1.2469\nlegacy_pipeline_avg_ms=9.6561; shared_pipeline_avg_ms=4.6595\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 5.6777,
+      "shared_input_avg_ms": 1.2469,
+      "legacy_pipeline_avg_ms": 9.6561,
+      "shared_pipeline_avg_ms": 4.6595
+    },
+    {
+      "model": "yolov8n_320_4d_norm_channels_headsigmoid_int8.tflite",
+      "sha256": "baf042fad965da8df83424a95d481c2a3a5be98970442b62bdbd95989d20cf89",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=2\nruns=60; legacy_input_avg_ms=4.0332; shared_input_avg_ms=1.1221\nlegacy_pipeline_avg_ms=7.6765; shared_pipeline_avg_ms=4.7480\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 4.0332,
+      "shared_input_avg_ms": 1.1221,
+      "legacy_pipeline_avg_ms": 7.6765,
+      "shared_pipeline_avg_ms": 4.748
+    },
+    {
+      "model": "yolov8s_320_4d_norm_channels_fp16weights_float32io.tflite",
+      "sha256": "d34250865437348fdb02ba4309dc3b3904690c701b72be7b7e2461e50688b4a3",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=2\nruns=60; legacy_input_avg_ms=6.5458; shared_input_avg_ms=1.1999\nlegacy_pipeline_avg_ms=12.0351; shared_pipeline_avg_ms=6.4736\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 6.5458,
+      "shared_input_avg_ms": 1.1999,
+      "legacy_pipeline_avg_ms": 12.0351,
+      "shared_pipeline_avg_ms": 6.4736
+    },
+    {
+      "model": "yolov8s_320_4d_norm_channels_int8.tflite",
+      "sha256": "40f4295c482a27b08317d5150b15cb78cf9727553d553aa79fbf98572b499961",
+      "report": "GPU=Mali-G1-Ultra MC12\ninput_exact_match=true; GL recreate=3 PASS; shape=320x320\nstage=legacy_image\nstage=shared_image\nstage=compare_output\nNPU_output_exact_match=true\ntest_image=camera-reference.jpg; boxes=1\nruns=60; legacy_input_avg_ms=4.1799; shared_input_avg_ms=0.9484\nlegacy_pipeline_avg_ms=8.2624; shared_pipeline_avg_ms=5.1240\npipeline=prepared texture -> input transfer -> NPU -> synchronized output -> Java decode/NMS; excludes Camera2, OES render, UI\nPASS\n",
+      "status": "Shared camera input PASS\r\n",
+      "legacy_input_avg_ms": 4.1799,
+      "shared_input_avg_ms": 0.9484,
+      "legacy_pipeline_avg_ms": 8.2624,
+      "shared_pipeline_avg_ms": 5.124
+    }
+  ]
+}

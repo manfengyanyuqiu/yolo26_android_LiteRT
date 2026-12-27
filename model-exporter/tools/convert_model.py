@@ -17,6 +17,274 @@ import tensorflow as tf
 from onnx2tf import convert
 from onnx import numpy_helper
 
+def _extract_onnx_constants(model):
+    constants = {t.name: numpy_helper.to_array(t) for t in model.graph.initializer}
+    for node in model.graph.node:
+        if node.op_type == 'Constant':
+            for attr in node.attribute:
+                if attr.name == 'value':
+                    constants[node.output[0]] = numpy_helper.to_array(attr.t)
+    return constants
+
+
+def _decouple_v8_combined_head(model, classes):
+    """Decouple combined per-scale Concat(box, cls) -> Reshape -> Concat -> Split/Slice.
+
+    Older YOLOv8 ONNX exports merge 64 box DFL logits and C class logits into a
+    single [1, 64+C, H, W] tensor before reshaping and splitting. Separating
+    them at the ONNX level gives box and class logits independent INT8
+    quantization ranges and produces a direct separate-head topology for Neuron.
+    """
+    producers = {out: n for n in model.graph.node for out in n.output}
+    consumers = {}
+    for n in model.graph.node:
+        for inp in n.input:
+            consumers.setdefault(inp, []).append(n)
+    constants = _extract_onnx_constants(model)
+    final = producers.get(model.graph.output[0].name)
+    if final is None or final.op_type != 'Concat' or len(final.input) != 2:
+        return False
+    sig = producers.get(final.input[1])
+    if sig is None or sig.op_type != 'Sigmoid':
+        return False
+    cls_logits_name = sig.input[0]
+    split_op = producers.get(cls_logits_name)
+    if split_op is None or split_op.op_type != 'Split' or len(split_op.output) != 2:
+        return False
+    if split_op.output[1] != cls_logits_name:
+        return False
+    split_axis = next((a.i for a in split_op.attribute if a.name == 'axis'), 0)
+    if split_axis != 1:
+        return False
+    split_sizes = None
+    if len(split_op.input) >= 2 and split_op.input[1] in constants:
+        split_sizes = [int(x) for x in constants[split_op.input[1]].tolist()]
+    else:
+        split_attr = next((list(a.ints) for a in split_op.attribute if a.name == 'split'), None)
+        if split_attr is not None:
+            split_sizes = [int(x) for x in split_attr]
+    if not split_sizes or len(split_sizes) != 2 or split_sizes[1] != classes or split_sizes[0] <= 0:
+        return False
+    box_ch = split_sizes[0]
+    merged_name = split_op.input[0]
+    if consumers.get(merged_name) != [split_op]:
+        return False
+    scale_concat = producers.get(merged_name)
+    if scale_concat is None or scale_concat.op_type != 'Concat' or len(scale_concat.input) != 3:
+        return False
+    sc_axis = next((a.i for a in scale_concat.attribute if a.name == 'axis'), None)
+    if sc_axis not in (2, -1):
+        return False
+
+    remove_names = {split_op.name, scale_concat.name}
+    scale_pairs = []
+    for flat_name in scale_concat.input:
+        if consumers.get(flat_name) != [scale_concat]:
+            return False
+        res_node = producers.get(flat_name)
+        if res_node is None or res_node.op_type != 'Reshape':
+            return False
+        cat_out_name = res_node.input[0]
+        if consumers.get(cat_out_name) != [res_node]:
+            return False
+        cat_node = producers.get(cat_out_name)
+        if cat_node is None or cat_node.op_type != 'Concat' or len(cat_node.input) != 2:
+            return False
+        c_axis = next((a.i for a in cat_node.attribute if a.name == 'axis'), None)
+        if c_axis != 1:
+            return False
+        remove_names.add(res_node.name)
+        remove_names.add(cat_node.name)
+        scale_pairs.append((cat_node.input[0], cat_node.input[1]))
+
+    box_split_out, cls_split_out = split_op.output[0], split_op.output[1]
+    model.graph.initializer.append(
+        numpy_helper.from_array(np.array([1, box_ch, -1], dtype=np.int64), 'fydnn_decoupled_box_shape'))
+    model.graph.initializer.append(
+        numpy_helper.from_array(np.array([1, classes, -1], dtype=np.int64), 'fydnn_decoupled_cls_shape'))
+    replacement_nodes = []
+    box_flats, cls_flats = [], []
+    for idx, (box_in, cls_in) in enumerate(scale_pairs):
+        bf = f'fydnn_decoupled_box_flat_{idx}'
+        cf = f'fydnn_decoupled_cls_flat_{idx}'
+        replacement_nodes.append(onnx.helper.make_node(
+            'Reshape', [box_in, 'fydnn_decoupled_box_shape'], [bf], name=f'fydnn_decoupled_box_reshape_{idx}'))
+        replacement_nodes.append(onnx.helper.make_node(
+            'Reshape', [cls_in, 'fydnn_decoupled_cls_shape'], [cf], name=f'fydnn_decoupled_cls_reshape_{idx}'))
+        box_flats.append(bf)
+        cls_flats.append(cf)
+    replacement_nodes.append(onnx.helper.make_node(
+        'Concat', box_flats, [box_split_out], name='fydnn_decoupled_box_concat', axis=2))
+    replacement_nodes.append(onnx.helper.make_node(
+        'Concat', cls_flats, [cls_split_out], name='fydnn_decoupled_cls_concat', axis=2))
+
+    nodes = []
+    inserted = False
+    for node in model.graph.node:
+        if node.name in remove_names:
+            if node.name == split_op.name and not inserted:
+                nodes.extend(replacement_nodes)
+                inserted = True
+            continue
+        nodes.append(node)
+    del model.graph.node[:]
+    model.graph.node.extend(nodes)
+    return True
+
+
+def _rewrite_normalized_box_decode(model, size, final, boxes_mul, stride_name, strides):
+    """Rewrite grid-space box decode to normalized [0, 1] space (exact FP32 identity).
+
+    Ultralytics decodes boxes in unscaled grid coordinates [0, 39.5] before
+    multiplying by stride/size, which forces stride-32 large-object anchors to
+    share an ~0.155-cell (~5 px) INT8 quantization step and cancels anchors in
+    wh = (a + rb) - (a - lt). Multiplying distances and anchors by stride/size
+    first yields exact FP32 outputs with:
+      cxcy_norm = norm_anchors + 0.5 * (rb_norm - lt_norm)
+      wh_norm   = lt_norm + rb_norm
+    and avoids constant-minus-variable Sub layout mismatches in onnx2tf.
+    """
+    producers = {out: n for n in model.graph.node for out in n.output}
+    consumers = {}
+    for n in model.graph.node:
+        for inp in n.input:
+            consumers.setdefault(inp, []).append(n)
+    constants = _extract_onnx_constants(model)
+
+    grid_box_in = [inp for inp in boxes_mul.input if inp != stride_name]
+    if len(grid_box_in) != 1:
+        return False
+    cat_cxcy_wh = producers.get(grid_box_in[0])
+    if cat_cxcy_wh is None or cat_cxcy_wh.op_type != 'Concat' or len(cat_cxcy_wh.input) != 2:
+        return False
+    cxcy_node = producers.get(cat_cxcy_wh.input[0])
+    wh_node = producers.get(cat_cxcy_wh.input[1])
+    if cxcy_node is None or wh_node is None or wh_node.op_type != 'Sub':
+        return False
+    # Accept Div(Add(x1y1, x2y2), 2) or Mul(Add(x1y1, x2y2), 0.5).
+    if cxcy_node.op_type == 'Div' and cxcy_node.input[1] in constants:
+        if not np.allclose(constants[cxcy_node.input[1]], 2.0):
+            return False
+        sum_name = cxcy_node.input[0]
+    elif cxcy_node.op_type == 'Mul':
+        c_in = [i for i in cxcy_node.input if i in constants]
+        v_in = [i for i in cxcy_node.input if i not in constants]
+        if len(c_in) != 1 or len(v_in) != 1 or not np.allclose(constants[c_in[0]], 0.5):
+            return False
+        sum_name = v_in[0]
+    else:
+        return False
+    sum_node = producers.get(sum_name)
+    if sum_node is None or sum_node.op_type != 'Add':
+        return False
+    x2y2_name, x1y1_name = wh_node.input[0], wh_node.input[1]
+    if set(sum_node.input) != {x1y1_name, x2y2_name}:
+        return False
+    sub_lt = producers.get(x1y1_name)
+    add_rb = producers.get(x2y2_name)
+    if sub_lt is None or add_rb is None or sub_lt.op_type != 'Sub' or add_rb.op_type != 'Add':
+        return False
+    if sub_lt.input[0] not in constants:
+        return False
+    anchors_lt = constants[sub_lt.input[0]].astype(np.float32)
+    lt_name = sub_lt.input[1]
+    rb_c = [i for i in add_rb.input if i in constants]
+    rb_v = [i for i in add_rb.input if i not in constants]
+    if len(rb_c) != 1 or len(rb_v) != 1:
+        return False
+    anchors_rb = constants[rb_c[0]].astype(np.float32)
+    if not np.allclose(anchors_lt, anchors_rb):
+        return False
+    rb_name = rb_v[0]
+    lt_slice = producers.get(lt_name)
+    rb_slice = producers.get(rb_name)
+    if lt_slice is None or rb_slice is None or lt_slice.op_type != 'Slice' or rb_slice.op_type != 'Slice':
+        return False
+    ltrb_name = lt_slice.input[0]
+    if rb_slice.input[0] != ltrb_name:
+        return False
+
+    old_nodes = {sub_lt.name, add_rb.name, sum_node.name, cxcy_node.name,
+                 wh_node.name, cat_cxcy_wh.name, boxes_mul.name}
+    for n_obj in (sub_lt, add_rb, sum_node, cxcy_node, wh_node, cat_cxcy_wh, boxes_mul):
+        for out in n_obj.output:
+            if any(c.name not in old_nodes and c.name != final.name for c in consumers.get(out, [])):
+                return False
+
+    norm_strides = (strides.astype(np.float32) / np.float32(size)).astype(np.float32)
+    norm_anchors = (anchors_lt * norm_strides).astype(np.float32)
+    if norm_anchors.ndim == 2:
+        norm_anchors = norm_anchors[None, :, :]
+    norm_strides_3d = norm_strides[None, :, :] if norm_strides.ndim == 2 else norm_strides
+
+    # Check if ltrb_name is a 3-scale Concat (YOLO26) whose per-scale inputs align with [8, 16, 32] strides.
+    ltrb_prod = producers.get(ltrb_name)
+    expected_counts = [(size // s) ** 2 for s in (8, 16, 32)]
+    flat_strides = strides.reshape(-1)
+    per_scale_ok = (
+        ltrb_prod is not None
+        and ltrb_prod.op_type == 'Concat'
+        and len(ltrb_prod.input) == 3
+        and len(flat_strides) == sum(expected_counts)
+        and np.all(flat_strides[:expected_counts[0]] == 8)
+        and np.all(flat_strides[expected_counts[0]:expected_counts[0] + expected_counts[1]] == 16)
+        and np.all(flat_strides[expected_counts[0] + expected_counts[1]:] == 32)
+        and all(c.name in (lt_slice.name, rb_slice.name) for c in consumers.get(ltrb_name, []))
+    )
+
+    if per_scale_ok:
+        for idx, s_val in enumerate((8.0 / size, 16.0 / size, 32.0 / size)):
+            model.graph.initializer.append(
+                numpy_helper.from_array(np.array(s_val, dtype=np.float32), f'fydnn_box_scale_{idx}'))
+    else:
+        model.graph.initializer.append(
+            numpy_helper.from_array(norm_strides_3d, 'fydnn_norm_strides_3d'))
+
+    model.graph.initializer.append(numpy_helper.from_array(norm_anchors, 'fydnn_norm_anchors'))
+    model.graph.initializer.append(numpy_helper.from_array(np.array(0.5, dtype=np.float32), 'fydnn_half'))
+
+    new_nodes = []
+    dfl_scaled = False
+    for node in model.graph.node:
+        if per_scale_ok and node.name == ltrb_prod.name:
+            scaled_inputs = []
+            for idx, inp_name in enumerate(node.input):
+                scaled_out = f'fydnn_scaled_box_{idx}'
+                new_nodes.append(onnx.helper.make_node(
+                    'Mul', [inp_name, f'fydnn_box_scale_{idx}'], [scaled_out], name=f'fydnn_box_scale_mul_{idx}'))
+                scaled_inputs.append(scaled_out)
+            del node.input[:]
+            node.input.extend(scaled_inputs)
+            new_nodes.append(node)
+        elif not per_scale_ok and node.name in (lt_slice.name, rb_slice.name):
+            if not dfl_scaled:
+                new_nodes.append(onnx.helper.make_node(
+                    'Mul', [ltrb_name, 'fydnn_norm_strides_3d'], ['fydnn_ltrb_norm'], name='fydnn_ltrb_norm_mul'))
+                dfl_scaled = True
+            node.input[0] = 'fydnn_ltrb_norm'
+            new_nodes.append(node)
+        elif node.name in old_nodes:
+            continue
+        elif node.name == final.name:
+            new_nodes.append(onnx.helper.make_node(
+                'Sub', [rb_name, lt_name], ['fydnn_rb_minus_lt'], name='fydnn_rb_minus_lt'))
+            new_nodes.append(onnx.helper.make_node(
+                'Mul', ['fydnn_rb_minus_lt', 'fydnn_half'], ['fydnn_half_diff'], name='fydnn_half_diff'))
+            new_nodes.append(onnx.helper.make_node(
+                'Add', ['fydnn_norm_anchors', 'fydnn_half_diff'], ['fydnn_cxcy_norm'], name='fydnn_cxcy_norm'))
+            new_nodes.append(onnx.helper.make_node(
+                'Add', [lt_name, rb_name], ['fydnn_wh_norm'], name='fydnn_wh_norm'))
+            new_nodes.append(onnx.helper.make_node(
+                'Concat', ['fydnn_cxcy_norm', 'fydnn_wh_norm'], ['fydnn_boxes_norm'], name='fydnn_boxes_concat', axis=1))
+            node.input[0] = 'fydnn_boxes_norm'
+            new_nodes.append(node)
+        else:
+            new_nodes.append(node)
+    del model.graph.node[:]
+    model.graph.node.extend(new_nodes)
+    return True
+
+
 def yolo26_output_adapter(model, size, normalize, rank4, classes=80):
     """Normalize official dense output and add a singleton output axis only."""
     output = model.graph.output[0]
@@ -24,27 +292,40 @@ def yolo26_output_adapter(model, size, normalize, rank4, classes=80):
     if len(shape) != 3 or shape[:2] != [1, classes+4] or shape[2] <= 0:
         raise ValueError(f'Expected fixed YOLO26 COCO dense [1,84,N], got {shape}')
     name = output.name
-    # Canonicalize constant - variable: onnx2tf's broadcasting path reverses
-    # this subtraction. Multiply by -1 + Add preserves the ONNX operand semantics.
-    model.graph.initializer.append(numpy_helper.from_array(np.array(-1., dtype=np.float32), 'fydnn_minus_one'))
-    nodes = []
-    for node in model.graph.node:
-        if node.name == '/model.23/Sub' and node.op_type == 'Sub':
-            neg = node.output[0] + '_neg_distance'
-            nodes.append(onnx.helper.make_node('Mul', [node.input[1], 'fydnn_minus_one'], [neg], name='fydnn_neg_distance'))
-            node.op_type = 'Add'; node.input[1] = neg
-        nodes.append(node)
-    del model.graph.node[:]; model.graph.node.extend(nodes)
-    if normalize:
-        # Normalize boxes BEFORE class concatenation. Post-concat normalization
-        # destroys probabilities in INT8 because pixel boxes share their scale.
-        stride_mul = next(n for n in model.graph.node if n.name == '/model.23/Mul_2')
-        stride_node = next(n for n in model.graph.node if stride_mul.input[1] in n.output)
-        if stride_node.op_type != 'Constant': raise ValueError('Expected fixed YOLO26 strides')
-        stride = next(a.t for a in stride_node.attribute if a.name == 'value')
-        value = numpy_helper.to_array(stride).astype(np.float32) / np.float32(size)
-        model.graph.initializer.append(numpy_helper.from_array(value, 'fydnn_normalized_strides'))
-        stride_mul.input[1] = 'fydnn_normalized_strides'
+    producers = {out: n for n in model.graph.node for out in n.output}
+    constants = _extract_onnx_constants(model)
+    final = producers.get(name)
+    stride_mul = next((n for n in model.graph.node if n.name == '/model.23/Mul_2'), None)
+    normalized_algebra = False
+    if normalize and final is not None and stride_mul is not None:
+        stride_names = [inp for inp in stride_mul.input if inp in constants]
+        if len(stride_names) == 1:
+            strides = constants[stride_names[0]].astype(np.float32)
+            if np.isin(strides, [8, 16, 32]).all():
+                normalized_algebra = _rewrite_normalized_box_decode(
+                    model, size, final, stride_mul, stride_names[0], strides)
+    if not normalized_algebra:
+        # Canonicalize constant - variable: onnx2tf's broadcasting path reverses
+        # this subtraction. Multiply by -1 + Add preserves the ONNX operand semantics.
+        model.graph.initializer.append(numpy_helper.from_array(np.array(-1., dtype=np.float32), 'fydnn_minus_one'))
+        nodes = []
+        for node in model.graph.node:
+            if node.name == '/model.23/Sub' and node.op_type == 'Sub':
+                neg = node.output[0] + '_neg_distance'
+                nodes.append(onnx.helper.make_node('Mul', [node.input[1], 'fydnn_minus_one'], [neg], name='fydnn_neg_distance'))
+                node.op_type = 'Add'; node.input[1] = neg
+            nodes.append(node)
+        del model.graph.node[:]; model.graph.node.extend(nodes)
+        if normalize:
+            # Normalize boxes BEFORE class concatenation. Post-concat normalization
+            # destroys probabilities in INT8 because pixel boxes share their scale.
+            stride_mul = next(n for n in model.graph.node if n.name == '/model.23/Mul_2')
+            stride_names = [inp for inp in stride_mul.input if inp in constants]
+            if len(stride_names) != 1:
+                raise ValueError('Expected fixed YOLO26 strides')
+            value = constants[stride_names[0]].astype(np.float32) / np.float32(size)
+            model.graph.initializer.append(numpy_helper.from_array(value, 'fydnn_normalized_strides'))
+            stride_mul.input[list(stride_mul.input).index(stride_names[0])] = 'fydnn_normalized_strides'
     if rank4:
         model.graph.initializer.append(numpy_helper.from_array(np.array([1], dtype=np.int64), 'fydnn_axes'))
         model.graph.node.append(onnx.helper.make_node('Unsqueeze', [name, 'fydnn_axes'],
@@ -52,6 +333,7 @@ def yolo26_output_adapter(model, size, normalize, rank4, classes=80):
         name = 'fydnn_rank4'; shape = [1, 1, *shape[1:]]
     output.CopyFrom(onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape))
     onnx.checker.check_model(model)
+    return {'normalized_algebra': normalized_algebra}
 
 
 def yolo_v8_output_adapter(model, size, normalize, rank4, classes):
@@ -59,6 +341,7 @@ def yolo_v8_output_adapter(model, size, normalize, rank4, classes):
     shape = [d.dim_value for d in model.graph.output[0].type.tensor_type.shape.dim]
     if shape != [1, classes+4, sum((size//s)**2 for s in (8,16,32))]:
         raise ValueError(f'Expected decoded fixed YOLOv8 output, got {shape}')
+    decoupled = _decouple_v8_combined_head(model, classes)
     producers = {name: n for n in model.graph.node for name in n.output}
     final = producers[model.graph.output[0].name]
     if final.op_type != 'Concat' or len(final.input) != 2:
@@ -66,31 +349,32 @@ def yolo_v8_output_adapter(model, size, normalize, rank4, classes):
     boxes = producers[final.input[0]]
     if boxes.op_type != 'Mul' or producers[final.input[1]].op_type != 'Sigmoid':
         raise ValueError('Unsupported YOLOv8 decoded boxes/scores topology')
-    constants = {t.name:numpy_helper.to_array(t) for t in model.graph.initializer}
-    for n in model.graph.node:
-        if n.op_type == 'Constant':
-            for attr in n.attribute:
-                if attr.name == 'value': constants[n.output[0]] = numpy_helper.to_array(attr.t)
+    constants = _extract_onnx_constants(model)
     stride_names = [name for name in boxes.input if name in constants]
     if len(stride_names) != 1: raise ValueError('Expected fixed YOLOv8 stride tensor')
     stride_name = stride_names[0]
     strides = constants[stride_name].astype(np.float32)
     if not np.isin(strides,[8,16,32]).all(): raise ValueError('Unexpected YOLOv8 stride values')
+    normalized_algebra = False
     if normalize:
-        model.graph.initializer.append(numpy_helper.from_array(strides/np.float32(size),'fydnn_normalized_strides'))
-        boxes.input[list(boxes.input).index(stride_name)] = 'fydnn_normalized_strides'
-        stride_name = 'fydnn_normalized_strides'
-    # onnx2tf can reverse a constant-minus-variable broadcast in decoded boxes.
-    replacement=[]
-    for n in model.graph.node:
-        if n.op_type=='Sub' and n.input[0] in constants and n.input[1] not in constants:
-            negative=n.output[0]+'_negative'
-            neg_name=n.output[0]+'_minus_one'
-            model.graph.initializer.append(numpy_helper.from_array(np.array(-1,dtype=np.float32),neg_name))
-            replacement.append(onnx.helper.make_node('Mul',[n.input[1],neg_name],[negative],name=n.name+'_neg'))
-            n.op_type='Add'; n.input[1]=negative
-        replacement.append(n)
-    del model.graph.node[:]; model.graph.node.extend(replacement)
+        normalized_algebra = _rewrite_normalized_box_decode(
+            model, size, final, boxes, stride_name, strides)
+    if not normalized_algebra:
+        if normalize:
+            model.graph.initializer.append(numpy_helper.from_array(strides/np.float32(size),'fydnn_normalized_strides'))
+            boxes.input[list(boxes.input).index(stride_name)] = 'fydnn_normalized_strides'
+            stride_name = 'fydnn_normalized_strides'
+        # onnx2tf can reverse a constant-minus-variable broadcast in decoded boxes.
+        replacement=[]
+        for n in model.graph.node:
+            if n.op_type=='Sub' and n.input[0] in constants and n.input[1] not in constants:
+                negative=n.output[0]+'_negative'
+                neg_name=n.output[0]+'_minus_one'
+                model.graph.initializer.append(numpy_helper.from_array(np.array(-1,dtype=np.float32),neg_name))
+                replacement.append(onnx.helper.make_node('Mul',[n.input[1],neg_name],[negative],name=n.name+'_neg'))
+                n.op_type='Add'; n.input[1]=negative
+            replacement.append(n)
+        del model.graph.node[:]; model.graph.node.extend(replacement)
     output=model.graph.output[0]; name=output.name
     if rank4:
         model.graph.initializer.append(numpy_helper.from_array(np.array([1],dtype=np.int64),'fydnn_axes'))
@@ -98,9 +382,12 @@ def yolo_v8_output_adapter(model, size, normalize, rank4, classes):
         name='fydnn_rank4'; shape=[1,1,*shape[1:]]
     output.CopyFrom(onnx.helper.make_tensor_value_info(name,onnx.TensorProto.FLOAT,shape))
     onnx.checker.check_model(model)
-    return {'boxes':boxes.name,'box_output':boxes.output[0],'concat':final.name,'stride':stride_name}
+    return {'boxes':boxes.name,'box_output':boxes.output[0],'concat':final.name,'stride':stride_name,
+            'decoupled_combined_head':decoupled,'normalized_algebra':normalized_algebra}
 
 def yolo_v8_layout_replacements(output, adapter):
+    if adapter.get('normalized_algebra'):
+        return None
     operations=[
         {'op_name':adapter['boxes'],'param_target':'inputs','param_name':adapter['stride'],'pre_process_transpose_perm':[1,0]},
         {'op_name':adapter['concat'],'param_target':'inputs','param_name':adapter['box_output'],'pre_process_transpose_perm':[0,2,1]},
@@ -111,7 +398,9 @@ def yolo_v8_layout_replacements(output, adapter):
     return path
 
 
-def yolo26_layout_replacements(output, normalize):
+def yolo26_layout_replacements(output, normalize, adapter=None):
+    if adapter and adapter.get('normalized_algebra'):
+        return None
     # onnx2tf 1.26.3 decodes boxes to NWC but retains scores in NCW.
     # Restore NCW explicitly before the official final channel concatenation.
     operations = [
@@ -225,6 +514,8 @@ def main():
                         help='Use per-tensor INT8 weight scales for MediaTek Neuron compatibility')
     parser.add_argument('--npu-int8-head-sigmoid', action='store_true',
                         help='Keep decoded class Sigmoid in NHWC heads for MediaTek Neuron INT8')
+    parser.add_argument('--int8-box-clip', action=argparse.BooleanOptionalAction, default=True,
+                        help='Clip normalized boxes to [0, 1] before final Concat during INT8 PTQ')
     parser.add_argument('--keep-saved-model', action='store_true')
     parser.add_argument('--fp32-intermediate-only', action='store_true',
                         help='Validate only the intermediate FP32 model; final precision exports require separate checks')
@@ -275,14 +566,15 @@ def main():
         reference_source=output/'reference-fp32.onnx'
         onnx.save(graph,reference_source)
     v8_adapter = None
+    yolo26_adapter = None
     if args.family in ('26','v8'):
         from onnxsim import simplify
         graph, valid = simplify(graph)
-        if not valid: raise ValueError('YOLO26 ONNX simplification parity failed')
+        if not valid: raise ValueError(f'YOLO{args.family} ONNX simplification parity failed')
         if args.family == '26':
-            yolo26_output_adapter(graph, args.size, args.normalize_coordinates, args.mediatek_4d,args.classes)
+            yolo26_adapter = yolo26_output_adapter(graph, args.size, args.normalize_coordinates, args.mediatek_4d, args.classes)
         else:
-            v8_adapter=yolo_v8_output_adapter(graph,args.size,args.normalize_coordinates,args.mediatek_4d,args.classes)
+            v8_adapter = yolo_v8_output_adapter(graph, args.size, args.normalize_coordinates, args.mediatek_4d, args.classes)
     elif args.normalize_coordinates:
         if args.family != 'v5':
             raise ValueError('Coordinate normalization currently requires v5')
@@ -305,27 +597,16 @@ def main():
     prepared = output / 'conversion-input.onnx'
     onnx.save(graph, prepared)
     os.environ['PATH'] = str(Path(sys.executable).parent) + os.pathsep + os.environ.get('PATH','')
-    image = tf.io.decode_image(args.test_image.read_bytes(), channels=3, expand_animations=False)
-    image = tf.cast(image, tf.float32) / 255.0
-    source_height, source_width = int(image.shape[0]), int(image.shape[1])
-    scale = min(args.size / source_width, args.size / source_height)
-    resized_width = max(1, round(source_width * scale))
-    resized_height = max(1, round(source_height * scale))
-    pad_x = (args.size - resized_width) // 2
-    pad_y = (args.size - resized_height) // 2
-    resized = tf.image.resize(image, [resized_height, resized_width])[None,...]
-    sample_image = tf.pad(
-        resized,
-        [[0,0],[pad_y,args.size-resized_height-pad_y],[pad_x,args.size-resized_width-pad_x],[0,0]],
-        constant_values=114.0/255.0,
-    ).numpy()
+    from quantize_yolo import letterbox
+    sample_image, _ = letterbox(args.test_image, args.size)
+    image = tf.cast(tf.io.decode_image(args.test_image.read_bytes(), channels=3, expand_animations=False), tf.float32) / 255.0
     # onnx2tf uses this local file for shape checks. Real project image; no INT8 calibration.
     np.save(output/'calibration_image_sample_data_20x128x128x3_float32.npy',
             np.repeat(tf.image.resize(image,[128,128]).numpy()[None,...],20,axis=0))
     os.chdir(output)
     replacement_path = (yolo_v5_layout_replacements(graph, output) if args.family == 'v5' else
-                        yolo26_layout_replacements(output, args.normalize_coordinates) if args.family == '26' else
-                        yolo_v8_layout_replacements(output,v8_adapter) if args.family == 'v8' else None)
+                        yolo26_layout_replacements(output, args.normalize_coordinates, yolo26_adapter) if args.family == '26' else
+                        yolo_v8_layout_replacements(output, v8_adapter) if args.family == 'v8' else None)
     convert(input_onnx_file_path=str(prepared), output_folder_path=str(output),
             overwrite_input_shape=[f'{graph.graph.input[0].name}:1,3,{args.size},{args.size}'],
             output_signaturedefs=True, copy_onnx_input_output_names_to_tflite=True,
@@ -412,7 +693,9 @@ def main():
     if calibration_dir:
         from quantize_yolo import quantize
         quantize(output, output / f'{stem}_int8.tflite', calibration_dir, args.size,
-                 disable_per_channel=args.npu_int8_per_tensor, neuron_head_sigmoid=args.npu_int8_head_sigmoid)
+                 disable_per_channel=args.npu_int8_per_tensor,
+                 neuron_head_sigmoid=args.npu_int8_head_sigmoid,
+                 clip_boxes=args.normalize_coordinates and args.int8_box_clip)
     prepared.unlink(missing_ok=True)
     (output/'calibration_image_sample_data_20x128x128x3_float32.npy').unlink(missing_ok=True)
     if not args.keep_saved_model:

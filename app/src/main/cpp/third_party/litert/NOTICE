@@ -1,0 +1,5 @@
+Public C headers from google-ai-edge/LiteRT v2.3.0, licensed Apache-2.0.
+See SOURCES.json for source URLs and SHA-256 hashes of downloaded originals.
+The downloaded build_config.h.in template is configured by CMake into the
+build directory. libLiteRt.so is linked from the pinned Maven 2.3.0 AAR;
+no separately built or copied runtime is maintained here.

@@ -7,10 +7,12 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.graphics.Paint;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.widget.*;
 import android.database.Cursor;
 import java.io.File;
@@ -22,10 +24,11 @@ import java.util.concurrent.Executors;
 import org.tensorflow.lite.Interpreter;
 
 public final class MainActivity extends Activity {
-    private static final int PICK_MODEL=1, PICK_IMAGE=2, CAMERA_PERMISSION=3;
+    private static final int PICK_MODEL=1, PICK_IMAGE=2, CAMERA_PERMISSION=3, SCREEN_CAPTURE=4;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private NpuDetector detector;
     private Bitmap image;
+    private Bitmap drawnPreview;
     private File modelFile;
     private String modelFailure;
     private Spinner family, layout;
@@ -33,7 +36,7 @@ public final class MainActivity extends Activity {
     private CheckBox normalized;
     private TextView status, modelLabel;
     private ImageView preview;
-    private Button load, pickModel, pickImage, detect, benchmark, capture;
+    private Button load, pickModel, pickImage, detect, benchmark, capture, screenDetect;
     private volatile boolean destroyed;
 
     @Override public void onCreate(Bundle state) {
@@ -60,9 +63,10 @@ public final class MainActivity extends Activity {
         pickImage=button(content,"3. 选择测试图片",()->pick(PICK_IMAGE,"image/*"));
         detect=button(content,"检测当前图片",this::detectImage);
         benchmark=button(content,"测速：5 次预热 + 50 次推理",this::benchmarkImage);
-        capture=button(content,"摄像头检测：120 FPS 采集 + 实时画框",this::beginCapture);
+        capture=button(content,"摄像头检测：240/120 FPS 全屏采集 + 实时画框",this::beginCapture);
+        screenDetect=button(content,"屏幕检测：检测当前手机画面（悬浮框）",this::toggleScreenDetect);
         status=new TextView(this); status.setText(Build.MANUFACTURER+" / "+Build.MODEL+" / "+Build.SOC_MODEL
-                +"\n等待模型。仅请求 NPU；自动 CPU 回退关闭。"); content.addView(status);
+                +"\nv0.8.0 · 双缓冲共享输入 · 原生解码 · 仅请求 NPU（自动 CPU 回退关闭）。"); content.addView(status);
         preview=new ImageView(this); preview.setAdjustViewBounds(true); content.addView(preview);
     }
     private Spinner spinner(LinearLayout parent,String[] entries){
@@ -96,6 +100,32 @@ public final class MainActivity extends Activity {
             runOnUiThread(()->{if(!destroyed){busy(false,"摄像头检测退出后可重新进入，或编译模型进行图片检测。");startActivity(camera);}});
         });
     }
+    private void toggleScreenDetect(){
+        if(ScreenDetectionService.running){
+            startService(new Intent(this,ScreenDetectionService.class).setAction(ScreenDetectionService.ACTION_STOP));
+            screenDetect.setText("屏幕检测：检测当前手机画面（悬浮框）");
+            status.setText("已停止屏幕实时检测。");
+            return;
+        }
+        if(modelFile==null){status.setText("先选择 TFLite 模型");return;}
+        try{int c=Integer.parseInt(classes.getText().toString());if(c<1)throw new NumberFormatException();}
+        catch(NumberFormatException e){status.setText("类别数量需要是正整数");return;}
+        if(!Settings.canDrawOverlays(this)){
+            status.setText("请先授予“显示在其他应用上层”悬浮窗权限，返回后再次点击屏幕检测。");
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName())));
+            return;
+        }
+        MediaProjectionManager mpm=getSystemService(MediaProjectionManager.class);
+        startActivityForResult(mpm.createScreenCaptureIntent(),SCREEN_CAPTURE);
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        if(screenDetect!=null){
+            screenDetect.setText(ScreenDetectionService.running
+                    ? "停止屏幕检测（当前运行中）"
+                    : "屏幕检测：检测当前手机画面（悬浮框）");
+        }
+    }
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
         super.onRequestPermissionsResult(request,permissions,results);
         if(request==CAMERA_PERMISSION){
@@ -105,6 +135,37 @@ public final class MainActivity extends Activity {
     }
     @Override public void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==SCREEN_CAPTURE){
+            if(result!=RESULT_OK || data==null){
+                status.setText("已取消屏幕录制授权。");
+                return;
+            }
+            if(modelFile==null){status.setText("先选择 TFLite 模型");return;}
+            final int count;
+            try{count=Integer.parseInt(classes.getText().toString());if(count<1)throw new NumberFormatException();}
+            catch(NumberFormatException e){status.setText("类别数量需要是正整数");return;}
+            Intent svc=new Intent(this,ScreenDetectionService.class)
+                    .setAction(ScreenDetectionService.ACTION_START)
+                    .putExtra(ScreenDetectionService.EXTRA_RESULT_CODE,result)
+                    .putExtra(ScreenDetectionService.EXTRA_RESULT_DATA,data)
+                    .putExtra("model",modelFile.getAbsolutePath())
+                    .putExtra("family",family.getSelectedItemPosition())
+                    .putExtra("layout",layout.getSelectedItemPosition())
+                    .putExtra("classes",count)
+                    .putExtra("normalized",normalized.isChecked());
+            busy(true,"启动屏幕实时检测…");
+            worker.execute(()->{
+                if(detector!=null){detector.close();detector=null;}
+                runOnUiThread(()->{
+                    if(!destroyed){
+                        startForegroundService(svc);
+                        screenDetect.setText("停止屏幕检测（当前运行中）");
+                        busy(false,"屏幕检测已启动：可切换至任意 App 查看实时悬浮检测框，点击右上角浮标可停止。");
+                    }
+                });
+            });
+            return;
+        }
         if(result!=RESULT_OK || data==null)return;
         Uri uri=data.getData();if(uri==null)return;
         final int selectedFamily=family.getSelectedItemPosition();
@@ -146,7 +207,15 @@ public final class MainActivity extends Activity {
                     Bitmap decoded=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),uri),
                         (decoder,info,source)->decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
                     Bitmap old=image;image=decoded;
-                    runOnUiThread(()->{preview.setImageBitmap(decoded);if(old!=null)old.recycle();});
+                    runOnUiThread(()->{
+                        if(destroyed){
+                            if(old!=null && !old.isRecycled())old.recycle();
+                            return;
+                        }
+                        preview.setImageBitmap(decoded);
+                        if(drawnPreview!=null){drawnPreview.recycle();drawnPreview=null;}
+                        if(old!=null && !old.isRecycled())old.recycle();
+                    });
                     finishTask("图片已加载："+decoded.getWidth()+"×"+decoded.getHeight());
                 }
             }catch(Exception|LinkageError e){finishTask("读取失败："+e);}
@@ -183,7 +252,12 @@ public final class MainActivity extends Activity {
                     p.setStyle(Paint.Style.STROKE);c.drawRect(box.left(),box.top(),box.right(),box.bottom(),p);
                     p.setStyle(Paint.Style.FILL);c.drawText(box.cls()+String.format(Locale.US," %.2f",box.score()),box.left(),Math.max(24,box.top()),p);
                 }
-                runOnUiThread(()->{if(!destroyed)preview.setImageBitmap(drawn);else drawn.recycle();});
+                runOnUiThread(()->{
+                    if(destroyed){drawn.recycle();return;}
+                    preview.setImageBitmap(drawn);
+                    if(drawnPreview!=null)drawnPreview.recycle();
+                    drawnPreview=drawn;
+                });
                 finishTask(String.format(Locale.US,"%d 个目标\n预处理 %.2f ms / run %.2f ms / 读回 %.2f ms / 后处理 %.2f ms\n端到端 %.2f ms",
                     r.boxes().size(),r.preprocessMs(),r.inferenceMs(),r.readbackMs(),r.postprocessMs(),
                     r.preprocessMs()+r.inferenceMs()+r.readbackMs()+r.postprocessMs()));
@@ -203,11 +277,18 @@ public final class MainActivity extends Activity {
         if(image==null)throw new IllegalStateException("NPU 模型已就绪，请先选择测试图片");
     }
     private void busy(boolean busy,String message){
-        for(Button b:new Button[]{load,pickModel,pickImage,detect,benchmark,capture})b.setEnabled(!busy);
+        for(Button b:new Button[]{load,pickModel,pickImage,detect,benchmark,capture,screenDetect})b.setEnabled(!busy);
         family.setEnabled(!busy);layout.setEnabled(!busy);classes.setEnabled(!busy);normalized.setEnabled(!busy);status.setText(message);
     }
     private void finishTask(String message){runOnUiThread(()->{if(!destroyed)busy(false,message);});}
     @Override public void onDestroy(){
-        destroyed=true;worker.execute(()->{if(detector!=null)detector.close();});worker.shutdown();super.onDestroy();
+        destroyed=true;
+        if(preview!=null)preview.setImageDrawable(null);
+        if(drawnPreview!=null){drawnPreview.recycle();drawnPreview=null;}
+        worker.execute(()->{
+            if(detector!=null){detector.close();detector=null;}
+            if(image!=null && !image.isRecycled()){image.recycle();image=null;}
+        });
+        worker.shutdown();super.onDestroy();
     }
 }

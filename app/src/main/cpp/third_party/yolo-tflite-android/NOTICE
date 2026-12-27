@@ -1,0 +1,11 @@
+CameraInput.cpp adapts the BLOB AHardwareBuffer + OpenGL SSBO allocation,
+compute preprocessing and shared LiteRT input approach from:
+https://github.com/Little-Star888/yolo-tflite-android
+Commit: 4340236fa088b406215f14bcbf5926a4cb899025
+Original file: detector/src/main/cpp/LiteRtJni.cpp
+License: Apache License 2.0 (included as LICENSE).
+
+Modifications in this project: per-camera session ownership, LiteRT 2.3.0 C API,
+MediaTek NPU-only compilation, cached input/output buffers, FLOAT32/INT8/UINT8
+lookup-based packing, native sync-fd completion, explicit error propagation,
+and Java output decoding. No upstream application branding is used.

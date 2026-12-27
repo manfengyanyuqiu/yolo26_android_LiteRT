@@ -18,6 +18,7 @@ import org.tensorflow.lite.DataType;
 import org.tensorflow.lite.Interpreter;
 import org.tensorflow.lite.Tensor;
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.nio.ByteBuffer;
@@ -44,13 +45,21 @@ public final class NpuDetector implements AutoCloseable {
     private CompiledModel model;
     private PreparedNpuCall preparedCall;
     private TensorBuffer inputBuffer, outputBuffer;
+    private NativeCameraSession cameraSession;
     private Spec input, output;
     private List<TensorBuffer> inputs, outputs;
     private Bitmap resizedBitmap;
     private Canvas resizeCanvas;
     private final YoloDecoder.Workspace decoder = new YoloDecoder.Workspace();
     private final Paint resizePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint padPaint = createPadPaint();
     private final Rect resizeRect = new Rect();
+    private static Paint createPadPaint() {
+        Paint paint = new Paint();
+        paint.setColor(Color.rgb(114, 114, 114));
+        paint.setStyle(Paint.Style.FILL);
+        return paint;
+    }
     private int[] pixels;
     private float[] inputFloats;
     private byte[] inputBytes;
@@ -65,6 +74,15 @@ public final class NpuDetector implements AutoCloseable {
 
     public NpuDetector(Context context, File file, YoloDecoder.Family family,
             YoloDecoder.Layout layout, int classes, boolean normalized) throws LiteRtException {
+        this(context, file, family, layout, classes, normalized, false, 1);
+    }
+    NpuDetector(Context context, File file, YoloDecoder.Family family,
+            YoloDecoder.Layout layout, int classes, boolean normalized, boolean sharedCameraInput) throws LiteRtException {
+        this(context, file, family, layout, classes, normalized, sharedCameraInput, 1);
+    }
+    NpuDetector(Context context, File file, YoloDecoder.Family family,
+            YoloDecoder.Layout layout, int classes, boolean normalized,
+            boolean sharedCameraInput, int cameraBufferSlots) throws LiteRtException {
         this.family = family; this.layout = layout; this.classes = classes; this.normalized = normalized;
         String stage = "model metadata";
         try {
@@ -92,6 +110,24 @@ public final class NpuDetector implements AutoCloseable {
             String libDir = context.getApplicationInfo().nativeLibraryDir;
             for (String lib : new String[]{"libLiteRtCompilerPlugin_MediaTek.so", "libLiteRtDispatch_MediaTek.so"})
                 if (!new File(libDir, lib).isFile()) throw new IllegalStateException("Missing NPU library: " + lib);
+            for (int i = 0; i < 256; i++) {
+                rgbLookup[i] = i / 255f;
+                if (input.type != DataType.FLOAT32) {
+                    int min = input.type == DataType.INT8 ? -128 : 0;
+                    quantLookup[i] = (byte) Math.max(min, Math.min(min + 255,
+                            Math.round(rgbLookup[i] / input.scale) + input.zeroPoint));
+                }
+            }
+            if (sharedCameraInput) {
+                stage = "shared-input camera NPU compilation and first execution";
+                int count=1;
+                for (int d:output.shape) count=Math.multiplyExact(count,d);
+                cameraSession = new NativeCameraSession(file.getAbsolutePath(), libDir, count,
+                        output.type == DataType.FLOAT32, cameraBufferSlots);
+                description=Build.SOC_MODEL+" / LiteRT 2.3.0 MediaTek / NPU only, shared camera input\n"
+                        +Arrays.toString(input.shape)+" "+input.type+" → "+Arrays.toString(output.shape)+" "+output.type;
+                return;
+            }
             stage = "MediaTek environment";
             environment = Environment.create(context, new BuiltinNpuAcceleratorProvider(context));
             if (!environment.getAvailableAccelerators().contains(Accelerator.NPU))
@@ -112,14 +148,6 @@ public final class NpuDetector implements AutoCloseable {
             pixels = new int[width * height];
             if (input.type == DataType.FLOAT32) inputFloats = new float[pixels.length * 3];
             else inputBytes = new byte[pixels.length * 3];
-            for (int i = 0; i < 256; i++) {
-                rgbLookup[i] = i / 255f;
-                if (input.type != DataType.FLOAT32) {
-                    int min = input.type == DataType.INT8 ? -128 : 0;
-                    quantLookup[i] = (byte) Math.max(min, Math.min(min + 255,
-                            Math.round(rgbLookup[i] / input.scale) + input.zeroPoint));
-                }
-            }
             // Successful compilation alone does not guarantee driver execution.
             // Probe with a defined neutral frame and synchronize its output before
             // publishing a ready detector to image or camera inference.
@@ -150,21 +178,45 @@ public final class NpuDetector implements AutoCloseable {
         int rw = Math.max(1, Math.round(original.getWidth() * scale));
         int rh = Math.max(1, Math.round(original.getHeight() * scale));
         int px = (width - rw) / 2, py = (height - rh) / 2;
-        resizeCanvas.drawColor(Color.rgb(114, 114, 114));
+        if (original.hasAlpha()) {
+            resizeCanvas.drawColor(Color.rgb(114, 114, 114));
+        } else {
+            int bottom = py + rh, right = px + rw;
+            if (py > 0) resizeCanvas.drawRect(0, 0, width, py, padPaint);
+            if (bottom < height) resizeCanvas.drawRect(0, bottom, width, height, padPaint);
+            if (px > 0) resizeCanvas.drawRect(0, py, px, bottom, padPaint);
+            if (right < width) resizeCanvas.drawRect(right, py, width, bottom, padPaint);
+        }
         resizeRect.set(px, py, px + rw, py + rh);
         resizeCanvas.drawBitmap(original, null, resizeRect, resizePaint);
+        final int[] pixels = this.pixels;
         resizedBitmap.getPixels(pixels, 0, width, 0, 0, width, height);
         int k = 0;
+        final float[] inputFloats = this.inputFloats;
         if (inputFloats != null) {
-            for(int pixel:pixels) { inputFloats[k++]=rgbLookup[(pixel>>>16)&255];
-                inputFloats[k++]=rgbLookup[(pixel>>>8)&255];inputFloats[k++]=rgbLookup[pixel&255]; }
+            final float[] rgbLookup = this.rgbLookup;
+            for (int i = 0, len = pixels.length; i < len; i++) {
+                int pixel = pixels[i];
+                inputFloats[k] = rgbLookup[(pixel >>> 16) & 255];
+                inputFloats[k + 1] = rgbLookup[(pixel >>> 8) & 255];
+                inputFloats[k + 2] = rgbLookup[pixel & 255];
+                k += 3;
+            }
+            inputBuffer.writeFloat(inputFloats);
         } else {
-            for(int pixel:pixels) { inputBytes[k++]=quantLookup[(pixel>>>16)&255];
-                inputBytes[k++]=quantLookup[(pixel>>>8)&255];inputBytes[k++]=quantLookup[pixel&255]; }
+            final byte[] inputBytes = this.inputBytes;
+            final byte[] quantLookup = this.quantLookup;
+            for (int i = 0, len = pixels.length; i < len; i++) {
+                int pixel = pixels[i];
+                inputBytes[k] = quantLookup[(pixel >>> 16) & 255];
+                inputBytes[k + 1] = quantLookup[(pixel >>> 8) & 255];
+                inputBytes[k + 2] = quantLookup[pixel & 255];
+                k += 3;
+            }
+            inputBuffer.writeInt8(inputBytes);
         }
-        if (inputFloats != null) inputBuffer.writeFloat(inputFloats); else inputBuffer.writeInt8(inputBytes);
         long t1 = System.nanoTime();
-        return runPrepared(t0,t1,original.getWidth(),original.getHeight(),rw,rh,px,py);
+        return runPrepared(t0, t1, original.getWidth(), original.getHeight(), rw, rh, px, py);
     }
 
     /** Camera GPU has already rotated and letterboxed to width/height; no Bitmap or second resize. */
@@ -173,6 +225,45 @@ public final class NpuDetector implements AutoCloseable {
         RgbaInput.pack(rgba,width,height,rowStride,bottomUp,inputFloats,inputBytes,rgbLookup,quantLookup);
         if (inputFloats != null) inputBuffer.writeFloat(inputFloats); else inputBuffer.writeInt8(inputBytes);
         return runPrepared(t0,System.nanoTime(),width,height,width,height,0,0);
+    }
+
+    NativeCameraSession cameraInput() {
+        if(cameraSession==null) throw new IllegalStateException("Detector was not created for shared camera input");
+        return cameraSession;
+    }
+    int[] cameraLookup() {
+        int[] lookup=new int[256];
+        for(int i=0;i<lookup.length;i++) lookup[i]=input.type==DataType.FLOAT32
+                ? Float.floatToRawIntBits(rgbLookup[i]) : quantLookup[i]&255;
+        return lookup;
+    }
+    boolean cameraFloatInput() { return input.type==DataType.FLOAT32; }
+    Result detectSharedCamera(int fence) {
+        cameraInput().run(fence); // Native code consumes the fence even on error.
+        long start=System.nanoTime();
+        YoloDecoder.Values values=output.type==DataType.FLOAT32
+                ? YoloDecoder.Values.floats(cameraSession.floats)
+                : YoloDecoder.Values.quantized(cameraSession.bytes,output.scale,output.zeroPoint,output.type==DataType.UINT8);
+        List<YoloDecoder.Box> boxes=decoder.decode(values,output.shape,family,layout,classes,
+                normalized,width,height,width,height,width,height,0,0,.25f,.45f);
+        return new Result(boxes,cameraSession.timings[0],cameraSession.timings[1],cameraSession.timings[2],
+                (System.nanoTime()-start)/1e6,decoder.scanMs(),decoder.nmsMs(),decoder.candidates(),decoder.comparisons());
+    }
+    Result detectSharedCameraFast(int slot, int fence) {
+        NativeCameraSession session = cameraInput();
+        int retained = session.runAndDecodeSlot(slot, fence, family.ordinal(), layout.ordinal(),
+                classes, normalized, width, height, 0.25f, 0.45f);
+        float[] rawBoxes = session.decodedBoxes;
+        List<YoloDecoder.Box> boxes = new ArrayList<>(retained);
+        for (int i = 0; i < retained; i++) {
+            int base = i * 6;
+            boxes.add(new YoloDecoder.Box(
+                    rawBoxes[base], rawBoxes[base + 1], rawBoxes[base + 2], rawBoxes[base + 3],
+                    rawBoxes[base + 4], (int) rawBoxes[base + 5]));
+        }
+        double[] t = session.timings;
+        int[] stats = session.decodeStats;
+        return new Result(boxes, t[0], t[1], t[2], t[3], t[4], t[5], stats[1], stats[2]);
     }
 
     private Result runPrepared(long t0, long t1, int originalWidth, int originalHeight,
@@ -253,6 +344,7 @@ public final class NpuDetector implements AutoCloseable {
                 times[(runs-1)/2], times[(int)Math.ceil(runs*.95)-1]};
     }
     @Override public void close() {
+        if (cameraSession != null) { cameraSession.close(); cameraSession = null; }
         if (preparedCall != null) { preparedCall.close(); preparedCall = null; }
         if (resizedBitmap != null) { resizedBitmap.recycle(); resizedBitmap = null; resizeCanvas = null; }
         pixels = null; inputFloats = null; inputBytes = null; inputs = null; outputs = null;

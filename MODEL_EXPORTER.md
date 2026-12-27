@@ -41,9 +41,15 @@ python tools/model_exporter.py `
 
 主机转换通过只说明 TFLite 文件结构和主机参考输出通过；MediaTek Neuron 编译、真机兼容性和速度需要在目标设备上单独验证。高通平台需要自行接入 QNN Delegate。
 
-## Neuron INT8 分类头处理
+## Neuron INT8 分类头与量化精度优化
 
-图形界面和 `model_exporter.py` 流程自动对匹配拓扑的 YOLOv8/YOLO26 INT8 分类头执行 Sigmoid 布局变换。Sigmoid 是逐元素操作，可移至三个 NHWC 类别卷积输出，随后再转置、重排和拼接；模型的 INT8 输入输出、量化参数与检测解码约定保持一致。报告中的 `neuron_class_sigmoid` 记录是否应用。该处理仅针对独立分类头。YOLOv5 和框/类别先合并再切片的拓扑不匹配，保持原图并在报告中明确注明不适用；发现不支持或共享分支时明确报错。
+图形界面和 `model_exporter.py` 流程默认启用以下面向 MediaTek Neuron INT8 的图优化与数值对齐：
+
+1. **分类头 Sigmoid 迁移（独立头 + 合并切片头双支持）**：`fix_neuron_int8.py` 不仅支持 `yolov8n` / `yolo26n` / `yolo26s` 的独立类别头，现也支持 `yolov8s` 经 `STRIDED_SLICE` 拆分的框/类别合并头，将 rank-3 `LOGISTIC [1,C,N]` 迁回三个 4D NHWC 类别卷积输出 `[1,H,W,C]`，同时解耦框分支并消除冗余 rank-3 切片；不支持或共享分支时明确报错。
+2. **ONNX 合并头解耦与归一化框解码重写**：`convert_model.py` 在 `onnx2tf` 前自动解耦 YOLOv8 框/类合并头（避免 DFL 框 logits 与分类 logits 共享粗量化 scale），并在 `--normalize-coordinates` 下将锚点与距离按 `stride/size` 预缩放，消除 stride-32 网格空间量化噪声。
+3. **INT8 专属 `[0,1]` 框范围裁剪**：`quantize_yolo.py` 仅在 INT8 量化图末尾拼接前裁剪归一化框坐标至 `[0,1]`（不影响 FP32/FP16 精度与对齐检查），避免越界背景框撑大共享输出 scale，使全系列输出张量稳定在最优 `scale = 0.003922 (1/255), zero_point = -128`。
+4. **权重粒度开关**：因 MediaTek Neuron 9.0.11 / LiteRT 2.3.0 不接受部分卷积的 per-channel 量化参数，`model_exporter.py` / `export_precisions.py` / GUI 默认保持 `--weight-granularity per-tensor`，并提供 `--weight-granularity per-channel` 选项用于主机对比或支持 per-channel 的后端。
+5. **统一四舍五入约定**：`quantize_yolo.py`、`convert_model.py`、`validate_export.py`、`evaluate_yolo.py` 统一采用 `float32` half-up 舍入，与 Android 端 `NpuDetector.java` 的 `Math.round()` 逐值对齐。
 
 已有全整数模型可单独处理，输出使用新文件名：
 
@@ -51,4 +57,4 @@ python tools/model_exporter.py `
 python tools/fix_neuron_int8.py path/to/original.tflite --output path/to/headsigmoid_int8.tflite
 ```
 
-底层 `convert_model.py` 可使用 `--npu-int8-head-sigmoid` 开启同一处理。该变换针对分类头，不替代校准和目标设备精度验证；转换成功仍需真机 Neuron 编译、数值及画框检查。
+底层 `convert_model.py` 可使用 `--npu-int8-head-sigmoid` 开启同一处理。主机回归测试位于 `tools/test_exporter_pipeline.py`。转换成功仍需真机 Neuron 编译、数值及画框检查。

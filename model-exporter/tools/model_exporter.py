@@ -38,6 +38,8 @@ def parser():
     p.add_argument('--export-python', type=Path, default=Path(RUNTIME.get('export_python',ROOT / '.toolchain/yolo26-env/Scripts/python.exe')))
     p.add_argument('--convert-python', type=Path, default=Path(RUNTIME.get('convert_python',ROOT / '.toolchain/model-env/Scripts/python.exe')))
     p.add_argument('--evaluate', action='store_true', help='COCO128-style images/train2017 + labels/train2017 evaluation')
+    p.add_argument('--weight-granularity', choices=['per-tensor', 'per-channel'], default='per-tensor',
+                   help='INT8 conv weight granularity; per-tensor is required by LiteRT 2.3.0 Neuron 9.0.11')
     return p
 
 def main(argv=None):
@@ -72,6 +74,7 @@ def main(argv=None):
     model_name=f'yolo{a.family}{a.model}'
     state = {'status':'running', 'started_at_local':datetime.now().isoformat(timespec='seconds'),
              'family':a.family,'model':model_name, 'size':a.size, 'formats':a.formats,
+             'weight_granularity':a.weight_granularity,
              'source_type':'onnx' if a.onnx else 'pt',
              'work_directory':str(job), 'device_validation':'NOT RUN: host export only', 'stages':[]}
     state_file = a.output / 'export-job.json'
@@ -121,6 +124,7 @@ def main(argv=None):
         run('04-tflite-precisions',a.convert_python,'export_precisions.py',
             ['--saved-model',saved_model,'--output',a.output,'--name',export_name,
              '--size',a.size,'--calibration-dir',a.calibration_dir.resolve(),
+             '--weight-granularity',a.weight_granularity,
              '--formats',*a.formats])
         for path in source.iterdir():
             if path.suffix in ('.pt','.onnx','.json'):shutil.copy2(path,a.output/path.name)

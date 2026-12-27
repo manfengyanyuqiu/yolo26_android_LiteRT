@@ -25,6 +25,7 @@ class Exporter(tk.Tk):
         self.image = tk.StringVar()
         self.output = tk.StringVar(value=str(ROOT/'exports'/('yolo26s-320-'+datetime.now().strftime('%Y%m%d-%H%M%S'))))
         self.formats = {name:tk.BooleanVar(value=True) for name in ('fp16','int8','fp32')}
+        self.granularity = tk.StringVar(value='per-tensor')
         self.evaluate = tk.BooleanVar(value=True)
         self.state = tk.StringVar(value='就绪：YOLOv5 / YOLOv8 / YOLO26，固定 batch=1。')
         self.inputs=[]
@@ -48,8 +49,12 @@ class Exporter(tk.Tk):
         ttk.Label(frame,text='v5：v7 检测头 ONNX；v8/26：PT 或 ONNX。动态图固定尺寸并校验；INT8 需 ≥32 张真实图片。').grid(row=7,column=0,columnspan=3,sticky='w',pady=5)
         formats=ttk.Frame(frame); formats.grid(row=8,column=0,columnspan=3,sticky='w',pady=8)
         ttk.Label(formats,text='导出精度：').pack(side='left')
-        for name,label in [('fp16','FP16 权重 / FP32 I/O'),('int8','全 INT8（逐张量）'),('fp32','FP32')]:
+        for name,label in [('fp16','FP16 权重 / FP32 I/O'),('int8','全 INT8'),('fp32','FP32')]:
             check=ttk.Checkbutton(formats,text=label,variable=self.formats[name]); check.pack(side='left',padx=8); self.inputs.append((check,'normal'))
+        ttk.Label(formats,text='INT8 权重：').pack(side='left',padx=(12,2))
+        gran=ttk.Combobox(formats,textvariable=self.granularity,values=['per-tensor','per-channel'],state='readonly',width=11)
+        gran.pack(side='left',padx=(0,4)); self.inputs.append((gran,'readonly'))
+        ttk.Label(formats,text='（天玑 Neuron 须选 per-tensor）').pack(side='left')
         evaluate=ttk.Checkbutton(frame,text='运行主机 COCO 精度评估（校准目录需配套 labels/train2017）',variable=self.evaluate)
         evaluate.grid(row=9,column=0,columnspan=3,sticky='w'); self.inputs.append((evaluate,'normal'))
         bar=ttk.Frame(frame); bar.grid(row=10,column=0,columnspan=3,sticky='ew',pady=10)
@@ -84,7 +89,7 @@ class Exporter(tk.Tk):
             if source and Path(source).suffix.lower() not in ('.pt','.onnx'):
                 raise ValueError('源模型请选择 .pt 或 .onnx。')
             args=['--family',self.family.get(),'--model',self.model.get(),'--size',str(size),'--formats',*formats,'--output',str(out),
-                  '--calibration-dir',self.calibration.get()]
+                  '--calibration-dir',self.calibration.get(),'--weight-granularity',self.granularity.get()]
             if source: args+=['--onnx' if Path(source).suffix.lower()=='.onnx' else '--weights',source]
             if self.image.get().strip(): args+=['--test-image',self.image.get()]
             if self.evaluate.get(): args+=['--evaluate']

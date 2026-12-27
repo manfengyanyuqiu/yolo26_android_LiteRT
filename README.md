@@ -7,12 +7,28 @@ QQ：2542
 
 觉得项目不错的兄弟点点star
 
+## 🚀 v0.8.0 架构、性能与真机实测结果（vivo V2548A / 天玑 9500）
+
+在 v0.7.0 共享输入基础上，v0.8.0 针对 GPU Compute Shader、NPU 相机流水线、ARM64 NEON 原生解码、Java 解码与预处理以及模型 INT8 量化完成了全栈优化，并于 2026-12-27 在 **vivo V2548A（天玑 9500 / MT6993 / Mali-G1-Ultra MC12 / Android 17）** 完成真机全量验证：
+
+- **无 `barrier()` 128-bit `uvec4` Compute Shader 与双缓冲共享输入**（`CameraInput.cpp` / `NativeCameraSession.java`）：FP32（每线程 4 像素写 3 个 `uvec4`）与 INT8/UINT8（每线程 16 像素写 3 个 `uvec4`）均保持 0-ULP `lookup[256]` 逐字节对齐与每像素单次 `texelFetch`；缓存 EGL 同步函数指针并移除热路径同步 `glGetError()`；支持 2 槽双缓冲 `AHardwareBuffer`/SSBO 环使 GPU 预处理与 Neuron NPU 并行重叠。12 个 320×320 模型全部通过真机 `input_exact_match=true`、`NPU_output_exact_match=true`、`double_buffer_slots_exact_match=true; slots=2`。
+- **L1/L2 缓存流式拷贝 + ARM64 NEON 原生解码**（`NativeYoloDecoder.h` / `CameraInput.cpp`）：发现直接读取未缓存 NPU DMA-BUF 映射指针会导致解码受互联延迟拖累（约 `1.86–2.74 ms`），改为单次流式 `memcpy` 至复用 L1/L2 缓存区后执行 ARM64 NEON 解码与类内 NMS，跳过跨 JNI 数组拷贝，仅回传保留框。真机实时相机解码耗时由 **`2.74 ms → 0.11 ms`（25× 提速）**；12 个模型逐框 `native_decode_exact_match=true`，同场 3 路交替实测中相对同版共享 Java 解码稳定降低 **3.8%–24.5%**（通道布局 INT8 模型全部降至 **3.50–4.60 ms**，较 v0.7.0 降低 **10.2%–27.5%**；详表见 [CAMERA.md](CAMERA.md) 与 [benchmarks/2026-12-27-v0.8.0-camera-shared-input.json](benchmarks/2026-12-27-v0.8.0-camera-shared-input.json)）。
+- **Java 解码、整行 `RgbaInput` 与绘制/内存修复**（`YoloDecoder.java` / `RgbaInput.java` / `NpuDetector.java` / `DetectionOverlay.java` / `MainActivity.java`）：量化直扫 + NMS 面积预计算与不相交早退使主机 `YOLOv8/YOLO26 INT8` 解码提速 **3.16–3.39×**；`RgbaInput` 整行批量读取使真机对照路径 `legacy_input` 由 **3.83–6.55 ms 骤降至 0.49–1.08 ms**（整条对照路径缩短 25%–52%）；`DetectionOverlay` 消除每帧 `String.format` 分配；修复 `MainActivity` 重复检测图片时的 Bitmap 泄漏。
+- **Camera2 低延迟配置与 GL 渲染/退出竞态修复**（`Camera2Source.java` / `CameraGlView.java` / `CameraDetectionActivity.java`）：保持严格固定 120 FPS 选择策略，按设备能力关闭防闪烁/EIS/OIS 并切换快速 ISP 模式；将 `SurfaceTexture` 帧回调移出主线程至独立高优先级 `HandlerThread`，引入 VBO 与几何顶点缓存，并在退出时通过 `releaseGlSync()` 同步释放 GL 后再销毁 Native NPU 会话。双周期真机 `CameraLiveDeviceCheck` 全部通过（`real camera open/close/reopen PASS`）。
+- **YOLOv8s INT8 Neuron 置信度异常彻底修复与实机 NPU 精度提升**（`fix_neuron_int8.py` / `convert_model.py` / `quantize_yolo.py`）：
+  - `fix_neuron_int8.py` 扩展支持 `STRIDED_SLICE` 合并 box/class 拓扑；`convert_model.py` 在 ONNX 层解耦 YOLOv8 合并头并重写归一化框解码；`quantize_yolo.py` 仅在 INT8 拼接前裁剪归一化框至 `[0,1]`，使输出张量统一收敛至最优 `scale = 0.003922 / zp = -128`（默认保持 Neuron 9.0.11 兼容的 `per-tensor` 权重粒度，另提供 `--weight-granularity per-channel`）。
+  - **天玑 9500 Neuron NPU 真机 32 张独立 COCO128 验证图实测（对比 v0.6.6 同图基线，零 NPU 偏差告警）**：
+    - `yolov8s` INT8：**`Recall@0.25` 由 `28.24% → 48.61%`（+20.37 pp，TP 61 → 105，异常彻底消除）**，**`mAP50-95` 由 `48.17% → 50.86%`（+2.69 pp）**，`AP50` `68.79% → 70.16%`。
+    - `yolov8n` INT8：**`mAP50-95` 由 `42.36% → 46.13%`（+3.77 pp）**，与主机 TFLite 仅差 `+0.23 pp`。
+    - `yolo26n` INT8：**`mAP50-95` 由 `43.44% → 44.89%`（+1.45 pp）**，`P/R@0.25` 达 `94.62% / 40.74%`。
+    - 完整真机指标见 [ACCURACY_BENCHMARK.md](ACCURACY_BENCHMARK.md) 与 [benchmarks/2026-12-27-v0.8.0-accuracy-320.json](benchmarks/2026-12-27-v0.8.0-accuracy-320.json)。
+
 ## 📋 当前状态
 
 - 支持 YOLOv5、YOLOv8、YOLO26 的检测输出。
 - 支持 224x224 和 320x320 等 32 的倍数输入尺寸。
 - 支持 FP32、FP16 权重 + FLOAT32 I/O、INT8 TFLite 模型。
-- 图片检测和后置摄像头实时检测均走同一套 Neuron 推理封装。
+- 图片检测和后置摄像头实时检测均使用 MediaTek Neuron NPU；相机通过 GPU 共享输入缓冲送入模型。
 - Camera2 使用设备公开的 constrained high-speed 模式；当前测试设备提供 120 FPS 模式。
 - 界面显示每次推理耗时，并在摄像头预览上绘制检测框。
 - NPU 模型加载时检查 MediaTek Neuron 编译插件，不静默切换到 CPU。
@@ -20,11 +36,12 @@ QQ：2542
 
 ### 📱 Android 推理端
 
-- **Java 17**：应用、NPU 调用、摄像头管线和后处理均为 Java；没有 Kotlin 业务源码。
+- **Java 17**：应用界面、Camera2 采集、图片 NPU 调用和 YOLO 后处理；没有 Kotlin 业务源码。
+- **C++17 / JNI**：相机 AHardwareBuffer 共享输入、Compute Shader 与 LiteRT C API NPU 调用。
 - Android SDK API 36，最低 API 31，目标 API 36。
 - LiteRT 2.3.0 与 `litert-npu-runtime-mediatek:2.3.0`。
 - MediaTek Neuron/LiteRT NPU runtime。
-- Camera2、OpenGL ES 2.0、Gradle Kotlin DSL。
+- Camera2、OpenGL ES 3.1、Gradle Kotlin DSL。
 - 仅构建 `arm64-v8a`，适用于带 MediaTek Neuron 驱动的设备。
 
 ### 🐍 模型转换端
@@ -32,7 +49,7 @@ QQ：2542
 - **Python**：模型转换、ONNX/TFLite 检查、校准集处理和主机精度验证脚本。
 - Ultralytics、ONNX Runtime、onnx2tf、TensorFlow Lite 等转换依赖由 `model-exporter/requirements-*.txt` 管理。
 
-GitHub 的语言统计因此应同时包含 Java 和 Python：Java 是 Android 主体，Python 是独立的模型转换和验证工具。
+Java 是 Android 应用主体，C++ 是相机共享输入桥，Python 是独立的模型转换和验证工具。第三方头文件标记为 vendored，不用于放大 GitHub 语言统计。
 
 ## 📂 Java 模块
 
@@ -47,6 +64,7 @@ Android Java 源码位于 `app/src/main/java/`：
 | `RgbaInput.java` | 摄像头 RGBA 帧到模型输入张量的打包 |
 | `Camera2Source.java` | Camera2 high-speed 会话和 120 FPS 帧采集 |
 | `CameraGlView.java` | OpenGL ES 预览渲染 |
+| `NativeCameraSession.java` / `CameraInput.cpp` / `NativeYoloDecoder.h` | 特化 2D Compute Shader、双缓冲 AHardwareBuffer 共享输入、Neuron 执行与 ARM64 NEON 零拷贝直读解码 |
 | `DetectionOverlay.java` | 将检测框映射到预览坐标并绘制 |
 | `MainActivity.java` | 图片选择、模型选择和检测入口 |
 | `ModelImportOptions.java` | 从输出张量识别布局，并解析发布模型的系列和坐标约定 |
@@ -58,6 +76,7 @@ Android Java 源码位于 `app/src/main/java/`：
 
 ```text
 app/src/main/java/       Android Java 推理、Camera2 和画框代码
+app/src/main/cpp/        相机共享输入 JNI、Compute Shader、第三方许可证
 app/src/test/java/       主机单元测试
 app/src/androidTest/java/ 设备测试与真机测速
 model-exporter/          独立 Python 模型转换工具
@@ -69,7 +88,7 @@ CAMERA.md                Camera2 采集说明
 
 ## 🔨 构建 Android 应用
 
-环境要求：Android SDK、JDK 17、Gradle 8.13。项目默认使用本地 Gradle wrapper 和离线缓存；没有本地依赖缓存时，先按 `app/build.gradle.kts` 配置的版本准备依赖。
+环境要求：Android SDK、JDK 17、Gradle 8.13、NDK 28.2.13676358（r28c）、CMake 3.22.1。项目默认使用本地 Gradle wrapper 和离线缓存；没有本地依赖缓存时，先按 `app/build.gradle.kts` 配置的版本准备依赖。原生桥直接链接 Maven LiteRT 2.3.0 AAR 中的 `libLiteRt.so`，无需自行构建 LiteRT。
 
 ```powershell
 $env:JAVA_HOME="C:\Path\to\jdk-17"
@@ -143,6 +162,14 @@ python tools/benchmark_latency.py --model path/to/model.tflite `
   --family YOLO26 --layout CHANNELS --output .deps/latency-result --device-only
 ```
 
+## 📷 相机共享输入
+
+相机复用 [Little-Star888/yolo-tflite-android](https://github.com/Little-Star888/yolo-tflite-android) 的 AHardwareBuffer＋SSBO 方案：GPU 完成方向变换、letterbox、RGB/INT8 打包，直接提供共享模型输入，省去生产相机路径的 `glReadPixels` 和 CPU 逐像素输入上传。仍使用 MediaTek Neuron NPU，输出读回及 YOLO 解码/NMS 由 CPU 完成。
+
+同机 12 个 320×320 模型、每种路径各 60 次的前台纹理对照：输入阶段平均耗时由 **3.83–6.55 ms 降至 0.94–1.52 ms**；逐模型输入耗时降低 **64%–82%**，纹理到检测结果耗时降低 **36%–52%**。每个模型的输入及 NPU 输出均通过一致性检查。范围来自不同模型，不应交叉计算提速比例。
+
+测试不包含 Camera2 采集、OES 渲染和显示，不等同于相机完整端到端延迟或 120 FPS 达成率。完整逐模型数据、同步与生命周期说明见 [CAMERA.md](CAMERA.md)。
+
 ## 🎯 与 ONNX Runtime 的精度对照
 
 测试日期：2026-10-30。使用 v0.6.6 发布包的 12 个 **320×320** 模型，在 vivo V2548A / MT6993 / Android 17 上执行 Neuron NPU 推理，与对应原始 ONNX 的 ONNX Runtime CPU 结果比较。数据为 COCO128 中未参与 INT8 校准的 **32 张图片、216 个标注框**，12 个模型共完成 **384 次真机图片推理**。
@@ -171,5 +198,7 @@ FP16 在这批图片上与 ONNX Runtime 基线接近，差值约为 −0.43～+0
 当前 Android 推理路径绑定 MediaTek Neuron/LiteRT NPU runtime，模型加载会验证 MediaTek 编译插件，并且不会静默切换 CPU。高通平台需要自行接入对应版本的 **QNN Delegate**，适配输入输出张量、量化参数、图编译和 YOLO 后处理验证；本项目的 Neuron 测速数据不适用于高通设备。
 
 ## 📄 许可证
+
+相机共享输入参考项目及 LiteRT C 头文件使用 Apache-2.0，许可证、固定版本与修改说明保存在 `app/src/main/cpp/third_party/`。
 
 YOLOv5、Ultralytics/YOLO26 相关代码和模型遵循各自上游许可证，见 `model-exporter/LICENSE-*.txt`。发布转换后的模型时，请保留源模型许可证、来源和训练数据说明。

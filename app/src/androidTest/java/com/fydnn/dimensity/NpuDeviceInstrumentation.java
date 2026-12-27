@@ -25,6 +25,21 @@ public final class NpuDeviceInstrumentation extends Instrumentation {
         Bundle result = new Bundle();
         File report = new File(getTargetContext().getFilesDir(), "device-test.txt");
         try (PrintWriter writer = new PrintWriter(report)) {
+            if(arguments.containsKey("captureOnly")) {
+                CameraCaptureDeviceCheck.run(this,arguments,writer);writer.flush();
+                result.putString("stream",new String(java.nio.file.Files.readAllBytes(report.toPath()),java.nio.charset.StandardCharsets.UTF_8));
+                finish(Activity.RESULT_OK,result);return;
+            }
+            if(arguments.containsKey("liveCameraModel")) {
+                CameraLiveDeviceCheck.run(this,arguments,writer);
+                writer.flush();
+                result.putString("stream","Live shared camera PASS\n"+new String(java.nio.file.Files.readAllBytes(report.toPath()),java.nio.charset.StandardCharsets.UTF_8));
+                finish(Activity.RESULT_OK,result);return;
+            }
+            if(arguments.containsKey("cameraModel")) {
+                CameraInputDeviceCheck.run(this,arguments,writer);
+                result.putString("stream","Shared camera input PASS");finish(Activity.RESULT_OK,result);return;
+            }
             if(arguments.containsKey("probeModel")) {
                 NpuTensorProbe.run(this,arguments,writer);
                 result.putString("stream","NPU tensor probe PASS");finish(Activity.RESULT_OK,result);return;
