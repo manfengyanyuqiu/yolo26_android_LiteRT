@@ -11,10 +11,13 @@ QQ：2542
 
 在 v0.7.0 共享输入基础上，v0.8.0 针对 GPU Compute Shader、NPU 相机流水线、ARM64 NEON 原生解码、Java 解码与预处理以及模型 INT8 量化完成了全栈优化，并于 2026-12-27 在 **vivo V2548A（天玑 9500 / MT6993 / Mali-G1-Ultra MC12 / Android 17）** 完成真机全量验证：
 
-- **无 `barrier()` 128-bit `uvec4` Compute Shader 与双缓冲共享输入**（`CameraInput.cpp` / `NativeCameraSession.java`）：FP32（每线程 4 像素写 3 个 `uvec4`）与 INT8/UINT8（每线程 16 像素写 3 个 `uvec4`）均保持 0-ULP `lookup[256]` 逐字节对齐与每像素单次 `texelFetch`；缓存 EGL 同步函数指针并移除热路径同步 `glGetError()`；支持 2 槽双缓冲 `AHardwareBuffer`/SSBO 环使 GPU 预处理与 Neuron NPU 并行重叠。12 个 320×320 模型全部通过真机 `input_exact_match=true`、`NPU_output_exact_match=true`、`double_buffer_slots_exact_match=true; slots=2`。
-- **L1/L2 缓存流式拷贝 + ARM64 NEON 原生解码**（`NativeYoloDecoder.h` / `CameraInput.cpp`）：发现直接读取未缓存 NPU DMA-BUF 映射指针会导致解码受互联延迟拖累（约 `1.86–2.74 ms`），改为单次流式 `memcpy` 至复用 L1/L2 缓存区后执行 ARM64 NEON 解码与类内 NMS，跳过跨 JNI 数组拷贝，仅回传保留框。真机实时相机解码耗时由 **`2.74 ms → 0.11 ms`（25× 提速）**；12 个模型逐框 `native_decode_exact_match=true`，同场 3 路交替实测中相对同版共享 Java 解码稳定降低 **3.8%–24.5%**（通道布局 INT8 模型全部降至 **3.50–4.60 ms**，较 v0.7.0 降低 **10.2%–27.5%**；详表见 [CAMERA.md](CAMERA.md) 与 [benchmarks/2026-12-27-v0.8.0-camera-shared-input.json](benchmarks/2026-12-27-v0.8.0-camera-shared-input.json)）。
+- **单 Pass 融合 `samplerExternalOES` Compute Shader 与双缓冲共享输入**（`CameraInput.cpp` / `NativeCameraSession.java`）：在无 `barrier()` 128-bit `uvec4` Compute Shader（FP32 每线程 4 像素写 3 个 `uvec4`，INT8/UINT8 每线程 16 像素写 3 个 `uvec4`，0-ULP `lookup[256]` 逐字节对齐）基础上，新增 `GL_OES_EGL_image_external_essl3` 单 Pass 融合着色器，直接从相机/屏幕 `HardwareBuffer` 采样并一次性完成 Letterbox、旋转与 SSBO 打包（彻底省去中间 `320×320` RGBA FBO 渲染 Pass 并跳过约 44% 灰边纹理采样）；缓存 EGL 同步函数指针并移除热路径同步 `glGetError()`；支持 2 槽双缓冲 `AHardwareBuffer`/SSBO 环使 GPU 预处理与 Neuron NPU 并行重叠。12 个 320×320 模型全部通过真机 `input_exact_match=true`、`NPU_output_exact_match=true`、`double_buffer_slots_exact_match=true; slots=2`。
+- **L1/L2 缓存流式拷贝 + ARM64 NEON 原生解码**（`NativeYoloDecoder.h` / `CameraInput.cpp`）：发现直接读取未缓存 NPU DMA-BUF 映射指针会导致解码受互联延迟拖累（约 `1.86–2.74 ms`），改为单次流式 `memcpy` 至复用 L1/L2 缓存区后执行 ARM64 NEON 解码与类内 NMS，跳过跨 JNI 数组拷贝，仅回传保留框。真机实时相机解码耗时由 **`2.74 ms → 0.06–0.14 ms`（25× 提速）**；12 个模型逐框 `native_decode_exact_match=true`，同场 3 路交替实测中相对同版共享 Java 解码稳定降低 **3.8%–24.5%**（通道布局 INT8 模型全部降至 **3.50–4.60 ms**，较 v0.7.0 降低 **10.2%–27.5%**；详表见 [CAMERA.md](CAMERA.md) 与 [benchmarks/2026-12-27-v0.8.0-camera-shared-input.json](benchmarks/2026-12-27-v0.8.0-camera-shared-input.json)）。
+- **真 240/120 FPS Camera2 采集、离屏无 VSync 推理管线与全屏预览**（`Camera2Source.java` / `CameraGlView.java` / `CameraGeometry.java` / `CameraDetectionActivity.java`）：
+  - 优先选用设备公开的固定 **240 FPS** 高速会话（不支持 240 FPS 的机型自动回退固定 120 FPS）；通过 `SessionConfiguration.setSessionParameters` 解锁联发科 SMVR HAL 真 240 FPS 传感器模式（V2548A 实测传感器回调 **`239.934 FPS`**，`dur=4.17 ms`）。
+  - 通过零拷贝 `ImageReader (PRIVATE, USAGE_VIDEO_ENCODE | USAGE_GPU_SAMPLED_IMAGE)` + `SyncFence` 同步 + 4 纹理独立环形槽绕过 `SurfaceTexture` 预览轨抽帧限制，并将 GPU Letterbox 与 NPU 提交拆至独立离屏 EGL 3.1 线程（彻底脱离 120 Hz 屏幕 VSync 限制）；预览层改为沉浸式全屏 `Center-Crop` 渲染，检测框按几何反算亚像素对齐全屏画面。
+- **当前手机画面实时检测与全局悬浮检测框**（`ScreenDetectionService.java` / `MainActivity.java` / `DetectionOverlay.java`）：新增基于 `MediaProjection` + `VirtualDisplay` 的前台屏幕检测服务，经零拷贝 `HardwareBuffer` → 单 Pass 融合 OES Compute Shader → 双缓冲 Neuron NPU → ARM64 NEON 解码，通过 `TYPE_APPLICATION_OVERLAY` 全屏穿透层在任意 App 上层实时绘制检测框，右上角提供状态与一键停止浮标。
 - **Java 解码、整行 `RgbaInput` 与绘制/内存修复**（`YoloDecoder.java` / `RgbaInput.java` / `NpuDetector.java` / `DetectionOverlay.java` / `MainActivity.java`）：量化直扫 + NMS 面积预计算与不相交早退使主机 `YOLOv8/YOLO26 INT8` 解码提速 **3.16–3.39×**；`RgbaInput` 整行批量读取使真机对照路径 `legacy_input` 由 **3.83–6.55 ms 骤降至 0.49–1.08 ms**（整条对照路径缩短 25%–52%）；`DetectionOverlay` 消除每帧 `String.format` 分配；修复 `MainActivity` 重复检测图片时的 Bitmap 泄漏。
-- **Camera2 低延迟配置与 GL 渲染/退出竞态修复**（`Camera2Source.java` / `CameraGlView.java` / `CameraDetectionActivity.java`）：保持严格固定 120 FPS 选择策略，按设备能力关闭防闪烁/EIS/OIS 并切换快速 ISP 模式；将 `SurfaceTexture` 帧回调移出主线程至独立高优先级 `HandlerThread`，引入 VBO 与几何顶点缓存，并在退出时通过 `releaseGlSync()` 同步释放 GL 后再销毁 Native NPU 会话。双周期真机 `CameraLiveDeviceCheck` 全部通过（`real camera open/close/reopen PASS`）。
 - **YOLOv8s INT8 Neuron 置信度异常彻底修复与实机 NPU 精度提升**（`fix_neuron_int8.py` / `convert_model.py` / `quantize_yolo.py`）：
   - `fix_neuron_int8.py` 扩展支持 `STRIDED_SLICE` 合并 box/class 拓扑；`convert_model.py` 在 ONNX 层解耦 YOLOv8 合并头并重写归一化框解码；`quantize_yolo.py` 仅在 INT8 拼接前裁剪归一化框至 `[0,1]`，使输出张量统一收敛至最优 `scale = 0.003922 / zp = -128`（默认保持 Neuron 9.0.11 兼容的 `per-tensor` 权重粒度，另提供 `--weight-granularity per-channel`）。
   - **天玑 9500 Neuron NPU 真机 32 张独立 COCO128 验证图实测（对比 v0.6.6 同图基线，零 NPU 偏差告警）**：
@@ -28,9 +31,9 @@ QQ：2542
 - 支持 YOLOv5、YOLOv8、YOLO26 的检测输出。
 - 支持 224x224 和 320x320 等 32 的倍数输入尺寸。
 - 支持 FP32、FP16 权重 + FLOAT32 I/O、INT8 TFLite 模型。
-- 图片检测和后置摄像头实时检测均使用 MediaTek Neuron NPU；相机通过 GPU 共享输入缓冲送入模型。
-- Camera2 使用设备公开的 constrained high-speed 模式；当前测试设备提供 120 FPS 模式。
-- 界面显示每次推理耗时，并在摄像头预览上绘制检测框。
+- 图片检测、后置摄像头全屏实时检测与当前手机画面全局悬浮检测均使用 MediaTek Neuron NPU；视频/屏幕帧通过零拷贝 `HardwareBuffer` + GPU 共享输入送入模型。
+- Camera2 优先使用设备公开的固定 **240 FPS** constrained high-speed 模式（无 240 FPS 时自动回退固定 120 FPS）；当前测试设备 V2548A 实测传感器回调 **239.93 FPS**。
+- 界面显示每次推理耗时，支持全屏摄像头预览画框及任意 App 上层全局悬浮画框。
 - NPU 模型加载时检查 MediaTek Neuron 编译插件，不静默切换到 CPU。
 
 
@@ -62,13 +65,14 @@ Android Java 源码位于 `app/src/main/java/`：
 | `NpuOnlyModel.java` | NPU-only 模型封装，明确禁止 CPU 回退 |
 | `YoloDecoder.java` | YOLOv5/v8/26 输出读取、候选筛选、排序和 NMS |
 | `RgbaInput.java` | 摄像头 RGBA 帧到模型输入张量的打包 |
-| `Camera2Source.java` | Camera2 high-speed 会话和 120 FPS 帧采集 |
-| `CameraGlView.java` | OpenGL ES 预览渲染 |
-| `NativeCameraSession.java` / `CameraInput.cpp` / `NativeYoloDecoder.h` | 特化 2D Compute Shader、双缓冲 AHardwareBuffer 共享输入、Neuron 执行与 ARM64 NEON 零拷贝直读解码 |
-| `DetectionOverlay.java` | 将检测框映射到预览坐标并绘制 |
-| `MainActivity.java` | 图片选择、模型选择和检测入口 |
+| `Camera2Source.java` | Camera2 high-speed 会话、240/120 FPS 帧采集、零拷贝 `ImageReader` 与 `SyncFence` 同步 |
+| `CameraGlView.java` | 全屏 `Center-Crop` OpenGL ES 预览渲染 + 离屏无 VSync EGL 3.1 推理线程 |
+| `ScreenDetectionService.java` | `MediaProjection` 屏幕捕获、离屏 GPU/NPU 推理与全局悬浮检测框服务 |
+| `NativeCameraSession.java` / `CameraInput.cpp` / `NativeYoloDecoder.h` | 单 Pass 融合 OES Compute Shader、双缓冲 AHardwareBuffer 共享输入、Neuron 执行与 ARM64 NEON 零拷贝直读解码 |
+| `DetectionOverlay.java` | 支持全屏 `Center-Crop` 与屏幕 `Letterbox` 映射的检测框绘制视图 |
+| `MainActivity.java` | 模型选择、图片检测、全屏摄像头检测与全局屏幕悬浮检测入口 |
 | `ModelImportOptions.java` | 从输出张量识别布局，并解析发布模型的系列和坐标约定 |
-| `CameraDetectionActivity.java` | 摄像头检测工作流和推理耗时显示 |
+| `CameraDetectionActivity.java` | 全屏摄像头检测工作流和推理耗时显示 |
 
 单元测试和设备测试分别位于 `app/src/test/java/` 与 `app/src/androidTest/java/`，覆盖解码器、后处理一致性、模型调用和真机 NPU 延迟。
 
